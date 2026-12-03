@@ -1,7 +1,6 @@
 'use strict';
 const crypto = require('node:crypto');
-const fs = require('node:fs');
-const path = require('node:path');
+const { createStorage } = require('./storage');
 const { HttpError, bad, notFound, sendJson, readJson } = require('./http');
 const { bearerToken, currentUser, startSession, endSession, publicUser, isStaff, hashPassword, verifyPassword } = require('./auth');
 const { logEvent, nowIso, makeNumber } = require('./db');
@@ -59,7 +58,7 @@ function idParam(raw) {
 }
 
 function createApi(db, options = {}) {
-  const uploadDir = options.uploadDir || path.join(process.cwd(), 'data', 'uploads');
+  const storage = options.storage || createStorage();
   const notifier = options.notifier || createNotifier(db);
   const table = [];
 
@@ -363,8 +362,7 @@ function createApi(db, options = {}) {
 
     const filename = cleanFilename(body.filename);
     const storageName = crypto.randomBytes(16).toString('hex') + kind.ext;
-    await fs.promises.mkdir(uploadDir, { recursive: true });
-    await fs.promises.writeFile(path.join(uploadDir, storageName), buffer, { flag: 'wx' });
+    await storage.put(storageName, buffer, kind.mime);
 
     const ts = nowIso();
     try {
@@ -378,7 +376,7 @@ function createApi(db, options = {}) {
         await t.run('UPDATE tickets SET updated_at = ? WHERE id = ?', [ts, id]);
       });
     } catch (err) {
-      await fs.promises.unlink(path.join(uploadDir, storageName)).catch(() => {});
+      await storage.remove(storageName);
       throw err;
     }
     return created(await ticketDetail(id, user));
@@ -395,7 +393,7 @@ function createApi(db, options = {}) {
     await loadVisibleTicket(row.ticketId, user);
     let data;
     try {
-      data = await fs.promises.readFile(path.join(uploadDir, row.storageName));
+      data = await storage.get(row.storageName);
     } catch {
       throw notFound('Photo not found');
     }
