@@ -8,11 +8,13 @@ const DAY = 24 * 60 * 60 * 1000;
 
 // Loads the fictional demo data, but only into an empty database.
 async function seedIfEmpty(db) {
-  const { n } = await db.get('SELECT COUNT(*)::int AS n FROM departments');
-  if (n > 0) return false;
   const now = Date.now();
+  // The lock makes sure only one instance seeds, even when several start at the same moment.
+  return db.tx(async (t) => {
+    await t.get('SELECT pg_advisory_xact_lock(428118)');
+    const { n } = await t.get('SELECT COUNT(*)::int AS n FROM departments');
+    if (n > 0) return false;
 
-  await db.tx(async (t) => {
     const deptIds = {};
     for (const name of DEPARTMENTS) {
       deptIds[name] = (await t.get('INSERT INTO departments (name) VALUES (?) RETURNING id', [name])).id;
@@ -65,8 +67,8 @@ async function seedIfEmpty(db) {
           [id, userIds.staff, text, new Date(createdMs + DAY).toISOString()]);
       }
     }
+    return true;
   });
-  return true;
 }
 
 module.exports = { seedIfEmpty };

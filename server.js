@@ -58,9 +58,16 @@ async function start({
 
 if (require.main === module) {
   start({ runWorker: process.env.RUN_WORKER !== 'false' })
-    .then(({ port }) => {
+    .then(({ port, stop }) => {
       console.log(`CC3 is running at http://localhost:${port}`);
       console.log('Press Ctrl+C to stop.');
+      // Finish the request in progress, then close the database, on Ctrl+C or a container stop.
+      const shutdown = async () => {
+        await stop();
+        process.exit(0);
+      };
+      process.on('SIGINT', shutdown);
+      process.on('SIGTERM', shutdown);
     })
     .catch((err) => {
       if (err.code === 'EADDRINUSE') {

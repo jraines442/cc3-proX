@@ -135,6 +135,19 @@ All endpoints are under `/api`. Signed-in requests send `Authorization: Bearer <
 | GET / PATCH | `/me/notifications` | signed in | Read or change `notifyEmail`, `notifySms` and `phone` |
 | GET | `/notifications` | administrator | The 100 most recent notifications |
 
+## Running in containers
+
+The `docker-compose.yml` file starts the whole stack: nginx, two app instances, a worker, PostgreSQL, and MinIO for photo storage.
+
+```bash
+cp .env.example .env        # then change every password in .env
+docker compose up --build -d
+# open http://localhost:8080
+docker compose up -d --scale app=3   # add web instances
+```
+
+Each app instance is stateless. Sessions, requests, photos and notifications live in PostgreSQL or the object store, so any instance can serve any request. Health checks are at `/healthz` (process up) and `/readyz` (database reachable). On shutdown, an instance finishes its current requests before closing the database.
+
 ## Background worker
 
 Email and text messages are sent by a background worker, not by the web process. `npm start` runs a worker in the same process for convenience. In a scaled deployment, set `RUN_WORKER=false` on the web containers and run `npm run worker` (or `node worker.js`) in separate containers. Any number of workers can run at once. They coordinate through the `jobs` table, and each message is sent once even if a job is retried.
