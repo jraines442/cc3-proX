@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 'use strict';
 const http = require('node:http');
-const path = require('node:path');
 const { createDb, migrate, resetSchema } = require('./src/db');
 const { seedIfEmpty } = require('./src/seed');
 const { createHandler } = require('./src/app');
 const { createNotifier, configFromEnv } = require('./src/notify');
+const { createStorage } = require('./src/storage');
 
 const NEED_DB = 'Set DATABASE_URL to a PostgreSQL connection string, for example postgres://cc3:password@localhost:5432/cc3';
 
@@ -13,7 +13,8 @@ async function start({
   port = Number(process.env.PORT) || 3000,
   host = process.env.HOST || '127.0.0.1',
   databaseUrl = process.env.DATABASE_URL,
-  uploadDir = process.env.UPLOAD_DIR || path.join(__dirname, 'data', 'uploads'),
+  storage: storageOption, // an object from createStorage(); defaults to the STORAGE_BACKEND setting
+  uploadDir, // tests: shorthand for a local folder
   notifyConfig = configFromEnv(),
   reset = false, // tests only: wipe the schema first
 } = {}) {
@@ -28,8 +29,9 @@ async function start({
     throw err;
   }
 
+  const storage = storageOption || (uploadDir ? createStorage({ kind: 'local', dir: uploadDir }) : createStorage());
   const notifier = createNotifier(db, notifyConfig);
-  const server = http.createServer(createHandler(db, { notifier, uploadDir }));
+  const server = http.createServer(createHandler(db, { notifier, storage }));
   try {
     await new Promise((resolve, reject) => {
       server.once('error', reject);
@@ -45,7 +47,7 @@ async function start({
     await new Promise((resolve) => server.close(resolve));
     await db.close();
   };
-  return { server, db, port: server.address().port, uploadDir, stop };
+  return { server, db, port: server.address().port, storage, stop };
 }
 
 if (require.main === module) {

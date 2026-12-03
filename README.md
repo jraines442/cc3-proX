@@ -32,9 +32,13 @@ This version stores data in **PostgreSQL**. Install PostgreSQL 14 or newer, crea
 | `DATABASE_URL` | yes | PostgreSQL connection string, for example `postgres://cc3:change-me@localhost:5432/cc3` |
 | `PORT` | no | Web port (default 3000) |
 | `HOST` | no | Listen address (default 127.0.0.1; use 0.0.0.0 in containers) |
-| `UPLOAD_DIR` | no | Folder for photos (default `data/uploads`) |
+| `STORAGE_BACKEND` | no | `local` (default, a folder) or `s3` (any S3-compatible service) |
+| `UPLOAD_DIR` | no | With `local`: the folder for photos (default `data/uploads`) |
+| `S3_BUCKET`, `S3_REGION` | with `s3` | Bucket name and region |
+| `S3_ENDPOINT` | no | Set for MinIO or another gateway; leave empty for AWS S3 |
+| `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | with `s3` | Credentials (empty uses the default AWS credential chain) |
 
-Migrations in `migrations/` run automatically at startup. An advisory lock stops two instances from migrating at the same time.
+Photos are always served through the API after a permission check, whichever storage is used. Migrations in `migrations/` run automatically at startup. An advisory lock stops two instances from migrating at the same time.
 
 ### Command line alternative
 
