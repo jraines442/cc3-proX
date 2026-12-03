@@ -33,8 +33,10 @@ function wrap(runner) {
   };
 }
 
-function createDb(connectionString, { max = Number(process.env.DB_POOL_MAX) || 10 } = {}) {
-  const pool = new Pool({ connectionString, max });
+// readOnly sessions refuse writes, so a reporting connection cannot change data by mistake.
+function createDb(connectionString, { max = Number(process.env.DB_POOL_MAX) || 10, readOnly = false } = {}) {
+  const options = readOnly ? { options: '-c default_transaction_read_only=on' } : {};
+  const pool = new Pool({ connectionString, max, ...options });
   pool.on('error', (err) => log('error', 'PostgreSQL connection error', { message: err.message }));
   const handle = {
     pool,

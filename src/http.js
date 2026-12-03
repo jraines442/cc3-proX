@@ -10,11 +10,12 @@ class HttpError extends Error {
 const bad = (message) => new HttpError(400, message);
 const notFound = (message = 'Not found') => new HttpError(404, message);
 
-function sendJson(res, status, body) {
+function sendJson(res, status, body, headers = {}) {
   const data = JSON.stringify(body);
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': Buffer.byteLength(data),
+    ...headers,
   });
   res.end(data);
 }
