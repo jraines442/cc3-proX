@@ -135,6 +135,10 @@ All endpoints are under `/api`. Signed-in requests send `Authorization: Bearer <
 | GET / PATCH | `/me/notifications` | signed in | Read or change `notifyEmail`, `notifySms` and `phone` |
 | GET | `/notifications` | administrator | The 100 most recent notifications |
 
+## Background worker
+
+Email and text messages are sent by a background worker, not by the web process. `npm start` runs a worker in the same process for convenience. In a scaled deployment, set `RUN_WORKER=false` on the web containers and run `npm run worker` (or `node worker.js`) in separate containers. Any number of workers can run at once. They coordinate through the `jobs` table, and each message is sent once even if a job is retried.
+
 ## Photos and notifications
 
 **Photos.** Residents can attach a photo when they submit a request or later on the request page. Staff can add photos to any request. Accepted formats are JPEG, PNG and WebP, up to 5 MB each and 10 per request. The file type is checked from the file's contents, not its name. Photos are stored in `data\uploads` under random names, and they are only served to people who can see the request.
@@ -143,7 +147,7 @@ All endpoints are under `/api`. Signed-in requests send `Authorization: Bearer <
 
 Each person can turn email and text on or off under **Notifications** in the menu. Text messages need a mobile number in international format, for example `+15035551234`.
 
-By default nothing leaves the computer. Each message is recorded in the database, and administrators can see the log on the **Users** page. To send for real, set these environment variables before starting the demo:
+By default nothing leaves the computer. Each message is recorded in the database by the worker, and administrators can see the log on the **Users** page. To send for real, set these environment variables before starting the demo:
 
 | Variable | Purpose |
 |---|---|

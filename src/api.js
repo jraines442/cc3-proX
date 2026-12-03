@@ -279,18 +279,18 @@ function createApi(db, options = {}) {
       args.push(ts);
       await t.run(`UPDATE tickets SET ${sets.join(', ')} WHERE id = ?`, [...args, id]);
       for (const message of events) await logEvent(t, id, user.id, message, ts);
+      // The notification job commits with the change, so it is never lost and never sent for a rollback.
+      if (newStatus && ticket.submitted_by !== user.id) {
+        const label = STATUS_LABELS[newStatus];
+        await notifier.notify({
+          userId: ticket.submitted_by,
+          ticketId: id,
+          subject: `Update on ${ticket.number}: ${label}`,
+          body: `Your request "${ticket.title}" (${ticket.number}) is now ${label}. Sign in to CC3 to see the details.`,
+          smsText: `CC3: request ${ticket.number} is now ${label}. Sign in to CC3 for details.`,
+        }, t);
+      }
     });
-
-    if (newStatus && ticket.submitted_by !== user.id) {
-      const label = STATUS_LABELS[newStatus];
-      await notifier.notify({
-        userId: ticket.submitted_by,
-        ticketId: id,
-        subject: `Update on ${ticket.number}: ${label}`,
-        body: `Your request "${ticket.title}" (${ticket.number}) is now ${label}. Sign in to CC3 to see the details.`,
-        smsText: `CC3: request ${ticket.number} is now ${label}. Sign in to CC3 for details.`,
-      });
-    }
     return ok(await ticketDetail(id, user));
   });
 
@@ -315,29 +315,29 @@ function createApi(db, options = {}) {
       } else {
         await t.run('UPDATE tickets SET updated_at = ? WHERE id = ?', [ts, id]);
       }
-    });
 
-    // Internal notes never trigger a message. Public replies notify the other side.
-    if (!internal) {
-      if (staff && ticket.submittedById !== user.id) {
-        await notifier.notify({
-          userId: ticket.submittedById,
-          ticketId: id,
-          subject: `New reply on ${ticket.number}`,
-          body: `The city replied to your request "${ticket.title}" (${ticket.number}). Sign in to CC3 to read the reply.`,
-          smsText: `CC3: the city replied to request ${ticket.number}. Sign in to CC3 to read it.`,
-        });
+      // Internal notes never trigger a message. Public replies notify the other side.
+      if (!internal) {
+        if (staff && ticket.submittedById !== user.id) {
+          await notifier.notify({
+            userId: ticket.submittedById,
+            ticketId: id,
+            subject: `New reply on ${ticket.number}`,
+            body: `The city replied to your request "${ticket.title}" (${ticket.number}). Sign in to CC3 to read the reply.`,
+            smsText: `CC3: the city replied to request ${ticket.number}. Sign in to CC3 to read it.`,
+          }, t);
+        }
+        if (!staff && ticket.assignedToId && ticket.assignedToId !== user.id) {
+          await notifier.notify({
+            userId: ticket.assignedToId,
+            ticketId: id,
+            subject: `Resident replied on ${ticket.number}`,
+            body: `${user.name} replied to "${ticket.title}" (${ticket.number}). Sign in to CC3 to read the reply.`,
+            smsText: `CC3: a resident replied to request ${ticket.number}. Sign in to CC3 to read it.`,
+          }, t);
+        }
       }
-      if (!staff && ticket.assignedToId && ticket.assignedToId !== user.id) {
-        await notifier.notify({
-          userId: ticket.assignedToId,
-          ticketId: id,
-          subject: `Resident replied on ${ticket.number}`,
-          body: `${user.name} replied to "${ticket.title}" (${ticket.number}). Sign in to CC3 to read the reply.`,
-          smsText: `CC3: a resident replied to request ${ticket.number}. Sign in to CC3 to read it.`,
-        });
-      }
-    }
+    });
     return created(await ticketDetail(id, user));
   });
 
