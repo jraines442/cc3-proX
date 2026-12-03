@@ -8,6 +8,7 @@ const { STATUSES, STATUS_LABELS, PRIORITIES, ROLES, ACTIVE_SQL, EMAIL_RE } = req
 const { createNotifier } = require('./notify');
 const { createOidc } = require('./oidc');
 const { createRateLimiter } = require('./ratelimit');
+const { log } = require('./logger');
 const { MAX_PHOTO_BYTES, MAX_PHOTOS_PER_TICKET, detectImage, cleanFilename, decodeBase64 } = require('./uploads');
 
 const ok = (body) => ({ status: 200, body });
@@ -75,6 +76,7 @@ function createApi(db, options = {}) {
   const notifier = options.notifier || createNotifier(db);
   const table = [];
   const limiter = createRateLimiter(db);
+  const reporting = options.reportDb || db;
 
   const route = (method, pattern, auth, handler, extra = {}) => {
     const keys = [];
@@ -465,7 +467,8 @@ function createApi(db, options = {}) {
   });
 
   // ---------- Staff dashboard ----------
-  route('GET', '/api/dashboard', 'staff', async () => {
+  // Reports read from the replica when DATABASE_REPLICA_URL is set. If the replica is unreachable, the primary answers.
+  async function dashboardFrom(db) {
     const counts = Object.fromEntries(STATUSES.map((s) => [s, 0]));
     for (const row of await db.all('SELECT status, COUNT(*)::int AS n FROM tickets GROUP BY status')) {
       counts[row.status] = row.n;
@@ -492,7 +495,7 @@ function createApi(db, options = {}) {
        FROM categories c LEFT JOIN tickets t ON t.category_id = c.id
        GROUP BY c.id ORDER BY total DESC, c.name`,
     );
-    return ok({
+    return {
       total,
       open,
       aging,
@@ -500,7 +503,18 @@ function createApi(db, options = {}) {
       counts,
       byDepartment,
       byCategory,
-    });
+    };
+  }
+
+  route('GET', '/api/dashboard', 'staff', async () => {
+    try {
+      const body = await dashboardFrom(reporting);
+      return { status: 200, body, headers: { 'X-Data-Source': reporting === db ? 'primary' : 'replica' } };
+    } catch (err) {
+      if (reporting === db) throw err;
+      log('warn', 'replica unavailable for a report; answering from the primary', { message: err.message });
+      return { status: 200, body: await dashboardFrom(db), headers: { 'X-Data-Source': 'primary-fallback' } };
+    }
   });
 
   // ---------- Administration ----------
@@ -601,7 +615,7 @@ function createApi(db, options = {}) {
         });
         return res.end(result.data);
       }
-      return sendJson(res, result.status, result.body);
+      return sendJson(res, result.status, result.body, result.headers);
     }
     if (pathMatched) throw new HttpError(405, 'That action is not supported here');
     throw new HttpError(404, 'Unknown API route');

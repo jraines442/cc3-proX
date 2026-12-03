@@ -81,7 +81,7 @@ function createHandler(db, options = {}) {
           return res.end('Unauthorized');
         }
         res.writeHead(200, { 'Content-Type': 'text/plain; version=0.0.4; charset=utf-8' });
-        return res.end(await metrics.render(db));
+        return res.end(await metrics.render(db, options.reportDb));
       }
       const url = new URL(req.url, 'http://localhost');
       // Liveness: the process is running. Readiness: it can reach the database.

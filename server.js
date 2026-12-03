@@ -19,6 +19,7 @@ async function start({
   uploadDir, // tests: shorthand for a local folder
   notifyConfig = configFromEnv(),
   auth = { oidc: oidcConfigFromEnv(), localLogin: process.env.LOCAL_LOGIN !== 'false' },
+  replicaUrl = process.env.DATABASE_REPLICA_URL, // optional read-only replica for reports
   runWorker = false, // run the background worker in this process (the default for `npm start`)
   reset = false, // tests only: wipe the schema first
 } = {}) {
@@ -34,9 +35,10 @@ async function start({
   }
 
   const storage = storageOption || (uploadDir ? createStorage({ kind: 'local', dir: uploadDir }) : createStorage());
+  const reportDb = replicaUrl ? createDb(replicaUrl, { readOnly: true }) : null;
   const notifier = createNotifier(db);
   const worker = createWorker({ db, config: notifyConfig });
-  const server = http.createServer(createHandler(db, { notifier, storage, auth }));
+  const server = http.createServer(createHandler(db, { notifier, storage, auth, reportDb }));
   try {
     await new Promise((resolve, reject) => {
       server.once('error', reject);
@@ -44,6 +46,7 @@ async function start({
     });
   } catch (err) {
     await db.close();
+    if (reportDb) await reportDb.close();
     throw err;
   }
 
@@ -54,6 +57,7 @@ async function start({
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
     await db.close();
+    if (reportDb) await reportDb.close();
   };
   return { server, db, port: server.address().port, storage, worker, stop };
 }

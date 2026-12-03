@@ -228,3 +228,15 @@ MIT
 **Restore.** Run `DATABASE_URL=postgres://... UPLOAD_DIR=/path/to/uploads scripts/restore.sh <backup folder>`. It checks the checksums first and refuses a damaged backup. The database restore drops and replaces existing CC3 tables, so restore into a new database unless you mean to replace the current one. The test suite runs a backup, restores it into an empty database, and checks that the tickets and dashboard numbers match (`test/ops.test.js`).
 
 **Schedule.** Take a backup at least daily and keep copies off the server. Restore a copy into a separate database once a month to confirm the backup works.
+
+## Read replica
+
+Reports (the staff dashboard today) can read from a PostgreSQL streaming replica, which takes that load off the primary. Writes always go to the primary.
+
+- Set `DATABASE_REPLICA_URL` to a connection string for a replica of the same database. The app opens it as a read-only session, so reporting code cannot change data by mistake.
+- If the replica cannot be reached, the report is answered from the primary and the response header `X-Data-Source` says `primary-fallback`. Normal answers say `replica` or `primary`.
+- Replication is asynchronous. A request submitted a moment ago can take a second or two to appear in reports. `/metrics` shows `cc3_replica_lag_seconds`, the replay delay, so you can alert when it grows.
+
+To build a streaming replica on a server you control, run `pg_basebackup -h <primary> -U <replication user> -D <data dir> -X stream -R`, then start the new server with `hot_standby = on`. The `-R` flag writes the connection settings for you. Create the replication user with `CREATE ROLE ... WITH LOGIN REPLICATION`. Managed PostgreSQL services (Azure Database for PostgreSQL, RDS, Cloud SQL) offer read replicas as a setting, and you point `DATABASE_REPLICA_URL` at it.
+
+The replica tests in `test/replica.test.js` run when `DATABASE_REPLICA_URL` is set and are skipped otherwise. With a replica configured, the suite checks that the dashboard returns identical numbers from the replica and the primary after replication catches up, that reports fall back to the primary when the replica is stopped, and that the lag metric is reported.

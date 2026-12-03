@@ -11,7 +11,7 @@ function observe(method, status, ms) {
   durationCount += 1;
 }
 
-async function render(db) {
+async function render(db, replicaDb = null) {
   const lines = [];
   lines.push('# TYPE cc3_http_requests_total counter');
   for (const [key, n] of counts) {
@@ -25,6 +25,15 @@ async function render(db) {
   lines.push('# TYPE cc3_jobs gauge');
   for (const row of await db.all('SELECT status, COUNT(*)::int AS n FROM jobs GROUP BY status ORDER BY status')) {
     lines.push(`cc3_jobs{status="${row.status}"} ${row.n}`);
+  }
+  if (replicaDb) {
+    try {
+      const { lag } = await replicaDb.get("SELECT COALESCE(EXTRACT(EPOCH FROM now() - pg_last_xact_replay_timestamp()), 0)::float8 AS lag");
+      lines.push('# TYPE cc3_replica_lag_seconds gauge');
+      lines.push(`cc3_replica_lag_seconds ${lag.toFixed(3)}`);
+    } catch {
+      lines.push('# replica unreachable: lag not measured');
+    }
   }
   return `${lines.join('\n')}\n`;
 }
