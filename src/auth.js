@@ -25,35 +25,33 @@ function bearerToken(req) {
   return header.startsWith('Bearer ') ? header.slice(7).trim() : null;
 }
 
-function startSession(db, userId) {
+async function startSession(db, userId) {
   const token = crypto.randomBytes(32).toString('hex');
-  db.prepare('INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)')
-    .run(token, userId, new Date().toISOString());
+  await db.run('INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)',
+    [token, userId, new Date().toISOString()]);
   return token;
 }
 
-function endSession(db, token) {
-  if (token) db.prepare('DELETE FROM sessions WHERE token = ?').run(token);
+async function endSession(db, token) {
+  if (token) await db.run('DELETE FROM sessions WHERE token = ?', [token]);
 }
 
-function publicUser(db, userId) {
-  return db
-    .prepare('SELECT id, email, name, role, department_id AS departmentId FROM users WHERE id = ?')
-    .get(userId);
+async function publicUser(db, userId) {
+  return db.get('SELECT id, email, name, role, department_id AS "departmentId" FROM users WHERE id = ?', [userId]);
 }
 
-function currentUser(db, req) {
+async function currentUser(db, req) {
   const token = bearerToken(req);
   if (!token) return null;
-  const row = db
-    .prepare(`SELECT u.id, u.email, u.name, u.role, u.department_id AS departmentId,
-                     s.created_at AS sessionAt
-              FROM sessions s JOIN users u ON u.id = s.user_id
-              WHERE s.token = ?`)
-    .get(token);
+  const row = await db.get(
+    `SELECT u.id, u.email, u.name, u.role, u.department_id AS "departmentId", s.created_at AS "sessionAt"
+     FROM sessions s JOIN users u ON u.id = s.user_id
+     WHERE s.token = ?`,
+    [token],
+  );
   if (!row) return null;
-  if (Date.now() - Date.parse(row.sessionAt) > SESSION_MS) {
-    endSession(db, token);
+  if (Date.now() - new Date(row.sessionAt).getTime() > SESSION_MS) {
+    await endSession(db, token);
     return null;
   }
   const { sessionAt, ...user } = row;

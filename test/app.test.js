@@ -3,7 +3,9 @@ const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { start } = require('../server');
 
-let server;
+const TEST_DB = process.env.TEST_DATABASE_URL || 'postgres://cc3:cc3pass@127.0.0.1:5432/cc3_test';
+
+let stopServer;
 let base;
 let adminToken;
 let staffToken;
@@ -32,16 +34,20 @@ async function login(email, password) {
 }
 
 before(async () => {
-  const started = await start({ port: 0, dbFile: ':memory:' });
-  server = started.server;
+  const started = await start({
+    port: 0,
+    databaseUrl: TEST_DB,
+    reset: true,
+    uploadDir: require('node:fs').mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'cc3-app-test-')),
+  });
+  stopServer = started.stop;
   base = `http://127.0.0.1:${started.port}`;
   adminToken = await login('admin@demo.city', 'Admin123!');
   staffToken = await login('staff@demo.city', 'Staff123!');
 });
 
-after(() => {
-  server.closeAllConnections();
-  server.close();
+after(async () => {
+  await stopServer();
 });
 
 test('seeded demo data is available to staff', async () => {

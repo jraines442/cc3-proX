@@ -1,15 +1,19 @@
 {
-  "name": "cc3-demo",
-  "version": "0.3.0",
+  "name": "cc3-prox",
+  "version": "0.4.0",
   "private": true,
-  "description": "CC3 City in a Box: a small demo of resident service requests with photos and notifications",
+  "description": "CC3 City in a Box: scalable version (PostgreSQL, object storage, queued notifications)",
   "license": "MIT",
   "main": "server.js",
   "engines": {
     "node": ">=22.13.0"
   },
   "scripts": {
-    "start": "node --disable-warning=ExperimentalWarning server.js",
-    "test": "node --test --disable-warning=ExperimentalWarning test/app.test.js test/features.test.js"
+    "start": "node server.js",
+    "worker": "node worker.js",
+    "test": "node --test --test-concurrency=1 test/app.test.js test/features.test.js"
+  },
+  "dependencies": {
+    "pg": "^8.16.0"
   }
 }

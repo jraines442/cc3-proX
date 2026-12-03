@@ -23,12 +23,24 @@ When a resident replies to a request marked "Waiting on citizen", it automatical
 
 To stop the demo, close the console window or press `Ctrl+C`.
 
-No Docker, database server or `npm install` is needed. The app uses Node's built-in SQLite support and stores its data in `data\cc3.db`.
+This version stores data in **PostgreSQL**. Install PostgreSQL 14 or newer, create an empty database, and set `DATABASE_URL` before starting (see below). Then run `npm install` once.
+
+### Configuration
+
+| Variable | Required | Purpose |
+|---|---|---|
+| `DATABASE_URL` | yes | PostgreSQL connection string, for example `postgres://cc3:change-me@localhost:5432/cc3` |
+| `PORT` | no | Web port (default 3000) |
+| `HOST` | no | Listen address (default 127.0.0.1; use 0.0.0.0 in containers) |
+| `UPLOAD_DIR` | no | Folder for photos (default `data/uploads`) |
+
+Migrations in `migrations/` run automatically at startup. An advisory lock stops two instances from migrating at the same time.
 
 ### Command line alternative
 
 ```bat
-cd C:\Projects\cc3-demo
+cd C:\Projects\cc3-prox
+set DATABASE_URL=postgres://cc3:change-me@localhost:5432/cc3
 npm start
 ```
 
@@ -62,16 +74,17 @@ These passwords are public because this is a demo. Change them, or remove the de
 npm test
 ```
 
-The tests start a separate in-memory database and check the main workflows: sign-in, permissions, request lifecycle, internal-note privacy, filters, dashboard data, admin safeguards, input validation, photo checks (type, size, access) and notification rules. The notification tests use the outbox, so they never contact a mail or SMS service.
+The tests reset a separate test database (set `TEST_DATABASE_URL`, default `postgres://cc3:cc3pass@127.0.0.1:5432/cc3_test`) and check the main workflows: sign-in, permissions, request lifecycle, internal-note privacy, filters, dashboard data, admin safeguards, input validation, photo checks (type, size, access) and notification rules. The notification tests use the outbox, so they never contact a mail or SMS service.
 
 ## Reset the sample data
 
-Stop the demo, delete the `data` folder, and start it again.
+The sample data loads only into an empty database. To start over, drop and recreate the database, then start the app again.
 
 ## Project layout
 
 ```
-cc3-demo/
+cc3-prox/
+├── migrations/            Versioned SQL migrations
 ├── start.bat              Windows launcher (double-click)
 ├── server.js              Starts the web server
 ├── package.json           npm scripts (no external dependencies)
@@ -79,7 +92,8 @@ cc3-demo/
 │   ├── api.js             REST API routes, permissions and validation
 │   ├── app.js             Request routing and static file serving
 │   ├── auth.js            Password hashing, sessions, role checks
-│   ├── db.js              SQLite schema, transactions and sample data loader
+│   ├── db.js              PostgreSQL pool, migrations, transactions
+│   ├── seed.js            Loads sample data into an empty database
 │   ├── notify.js          Email and text notifications (outbox, webhook, Twilio)
 │   ├── uploads.js         Photo type checks, size limits and file names
 │   ├── seed-data.js       Fictional departments, categories, users and tickets
