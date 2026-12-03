@@ -2,6 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { Pool } = require('pg');
+const { log } = require('./logger');
 
 const MIGRATIONS_DIR = path.join(__dirname, '..', 'migrations');
 const MIGRATION_LOCK_ID = 428117; // any constant; all instances use the same lock
@@ -34,7 +35,7 @@ function wrap(runner) {
 
 function createDb(connectionString, { max = Number(process.env.DB_POOL_MAX) || 10 } = {}) {
   const pool = new Pool({ connectionString, max });
-  pool.on('error', (err) => console.error('PostgreSQL connection error:', err.message));
+  pool.on('error', (err) => log('error', 'PostgreSQL connection error', { message: err.message }));
   const handle = {
     pool,
     ...wrap(pool),

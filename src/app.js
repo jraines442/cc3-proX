@@ -3,6 +3,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { HttpError, sendJson } = require('./http');
 const { createApi } = require('./api');
+const { log } = require('./logger');
+const metrics = require('./metrics');
+const crypto = require('node:crypto');
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 const TYPES = {
@@ -55,8 +58,31 @@ function serveStatic(pathname, res) {
 
 function createHandler(db, options = {}) {
   const api = createApi(db, options);
+  const metricsToken = process.env.METRICS_TOKEN || '';
   return async (req, res) => {
+    const started = process.hrtime.bigint();
+    const requestId = String(req.headers['x-request-id'] || '').slice(0, 64) || crypto.randomUUID();
+    res.setHeader('X-Request-Id', requestId);
+    res.once('finish', () => {
+      const ms = Number(process.hrtime.bigint() - started) / 1e6;
+      const path = new URL(req.url, 'http://localhost').pathname;
+      // Paths only, never query strings, which can carry tokens. Static pages are logged as 'page'.
+      metrics.observe(req.method, res.statusCode, ms);
+      log(res.statusCode >= 500 ? 'error' : 'info', 'request', {
+        requestId, method: req.method, path: path.startsWith('/api/') ? path : 'page',
+        status: res.statusCode, ms: Math.round(ms * 10) / 10,
+      });
+    });
     try {
+      if (req.url.split('?')[0] === '/metrics') {
+        // Metrics show traffic and queue depth. Set METRICS_TOKEN to require a bearer token to read them.
+        if (metricsToken && req.headers.authorization !== `Bearer ${metricsToken}`) {
+          res.writeHead(401, { 'Content-Type': 'text/plain; charset=utf-8' });
+          return res.end('Unauthorized');
+        }
+        res.writeHead(200, { 'Content-Type': 'text/plain; version=0.0.4; charset=utf-8' });
+        return res.end(await metrics.render(db));
+      }
       const url = new URL(req.url, 'http://localhost');
       // Liveness: the process is running. Readiness: it can reach the database.
       if (url.pathname === '/healthz') return sendJson(res, 200, { status: 'ok' });
@@ -79,7 +105,7 @@ function createHandler(db, options = {}) {
     } catch (err) {
       if (res.headersSent) return res.end();
       if (err instanceof HttpError) return sendJson(res, err.status, { error: err.message });
-      console.error(err);
+      log('error', 'unhandled error', { requestId, message: err.message, stack: err.stack });
       return sendJson(res, 500, { error: 'Something went wrong on the server. Please try again.' });
     }
   };
