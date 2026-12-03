@@ -11,6 +11,7 @@ const PNG_B64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAA
 const TEST_DB = process.env.TEST_DATABASE_URL || 'postgres://cc3:cc3pass@127.0.0.1:5432/cc3_test';
 
 let stopServer;
+let worker;
 let db;
 let base;
 let uploadDir;
@@ -48,10 +49,11 @@ async function findTicket(title) {
 }
 
 const userIdOf = async (email) => (await db.get('SELECT id FROM users WHERE email = ?', [email])).id;
-const notesFor = (id) => db.all(
-  'SELECT channel, recipient, subject, body, status FROM notifications WHERE user_id = ? ORDER BY id',
-  [id],
-);
+// Notifications are written by the background worker, so run it before reading them.
+const notesFor = async (id) => {
+  await worker.drain();
+  return db.all('SELECT channel, recipient, subject, body, status FROM notifications WHERE user_id = ? ORDER BY id', [id]);
+};
 
 before(async () => {
   uploadDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc3-test-photos-'));
@@ -67,6 +69,7 @@ before(async () => {
     },
   });
   stopServer = started.stop;
+  worker = started.worker;
   db = started.db;
   base = `http://127.0.0.1:${started.port}`;
   staffToken = await login('staff@demo.city', 'Staff123!');

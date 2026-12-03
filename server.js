@@ -5,6 +5,7 @@ const { createDb, migrate, resetSchema } = require('./src/db');
 const { seedIfEmpty } = require('./src/seed');
 const { createHandler } = require('./src/app');
 const { createNotifier, configFromEnv } = require('./src/notify');
+const { createWorker } = require('./src/worker');
 const { createStorage } = require('./src/storage');
 
 const NEED_DB = 'Set DATABASE_URL to a PostgreSQL connection string, for example postgres://cc3:password@localhost:5432/cc3';
@@ -16,6 +17,7 @@ async function start({
   storage: storageOption, // an object from createStorage(); defaults to the STORAGE_BACKEND setting
   uploadDir, // tests: shorthand for a local folder
   notifyConfig = configFromEnv(),
+  runWorker = false, // run the background worker in this process (the default for `npm start`)
   reset = false, // tests only: wipe the schema first
 } = {}) {
   if (!databaseUrl) throw new Error(NEED_DB);
@@ -30,7 +32,8 @@ async function start({
   }
 
   const storage = storageOption || (uploadDir ? createStorage({ kind: 'local', dir: uploadDir }) : createStorage());
-  const notifier = createNotifier(db, notifyConfig);
+  const notifier = createNotifier(db);
+  const worker = createWorker({ db, config: notifyConfig });
   const server = http.createServer(createHandler(db, { notifier, storage }));
   try {
     await new Promise((resolve, reject) => {
@@ -42,16 +45,19 @@ async function start({
     throw err;
   }
 
+  if (runWorker) worker.start();
+
   const stop = async () => {
+    await worker.stop();
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
     await db.close();
   };
-  return { server, db, port: server.address().port, storage, stop };
+  return { server, db, port: server.address().port, storage, worker, stop };
 }
 
 if (require.main === module) {
-  start()
+  start({ runWorker: process.env.RUN_WORKER !== 'false' })
     .then(({ port }) => {
       console.log(`CC3 is running at http://localhost:${port}`);
       console.log('Press Ctrl+C to stop.');

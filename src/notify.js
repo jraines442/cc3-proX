@@ -2,14 +2,17 @@
 
 // Email and text notifications.
 //
-// Every message is written to the `notifications` table first, so there is always a record.
-//   - Provider "outbox" (the default): the message is only recorded. Nothing leaves the computer.
-//   - Provider "webhook" (email) or "twilio" (text): the message is sent in the background,
-//     and its status becomes "sent" or "failed".
+// The app never sends messages itself. It queues a "notify" job in the same transaction as the
+// change (see jobs.js). A worker (worker.js) runs the job:
+//   - The person's current preferences are read at send time.
+//   - Each channel is recorded in `notifications` with a unique (job, channel) key, so a retried
+//     job never sends the same message twice.
+//   - Provider "outbox" (default): the message is recorded only. Nothing leaves the computer.
+//   - Provider "webhook" (email) or "twilio" (text): the message is sent, then marked "sent".
 // Messages never include the text of internal notes. They point the person back to CC3.
-// (Step 3 replaces the background send with a durable job queue.)
 
-const nowIso = () => new Date().toISOString();
+const { enqueue } = require('./jobs');
+const { nowIso } = require('./db');
 
 function configFromEnv(env = process.env) {
   return {
@@ -53,48 +56,68 @@ async function sendSms(cfg, msg) {
   if (!res.ok) throw new Error(`Twilio returned ${res.status}`);
 }
 
-function createNotifier(db, config = configFromEnv()) {
-  async function deliver(id, channel, msg) {
-    try {
-      if (channel === 'email') await sendEmail(config.email, msg);
-      else await sendSms(config.sms, msg);
-      await db.run("UPDATE notifications SET status = 'sent', sent_at = ? WHERE id = ?", [nowIso(), id]);
-    } catch (err) {
-      await db.run("UPDATE notifications SET status = 'failed', error = ? WHERE id = ?",
-        [String(err.message).slice(0, 300), id]).catch(() => {});
-    }
-  }
+// Records one channel of one job, then sends it unless it was already sent.
+async function deliverChannel(db, config, jobId, payload, msg) {
+  const provider = msg.channel === 'email' ? config.email.provider : config.sms.provider;
+  const row = await db.get(
+    `INSERT INTO notifications (user_id, ticket_id, channel, recipient, subject, body, status, created_at, job_id)
+     VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?)
+     ON CONFLICT (job_id, channel) DO UPDATE SET job_id = EXCLUDED.job_id
+     RETURNING id, status`,
+    [payload.userId, payload.ticketId, msg.channel, msg.recipient, msg.subject, msg.body, nowIso(), jobId],
+  );
+  if (row.status === 'sent' || row.status === 'logged') return;
 
-  async function enqueue(channel, { userId, ticketId, recipient, subject, body }) {
-    const provider = channel === 'email' ? config.email.provider : config.sms.provider;
-    const status = provider === 'outbox' ? 'logged' : 'queued';
-    const row = await db.get(
-      `INSERT INTO notifications (user_id, ticket_id, channel, recipient, subject, body, status, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
-      [userId, ticketId, channel, recipient, subject, body, status, nowIso()],
-    );
-    if (status === 'queued') deliver(row.id, channel, { recipient, subject, body });
-    return row.id;
+  if (provider === 'outbox') {
+    await db.run("UPDATE notifications SET status = 'logged', sent_at = ? WHERE id = ?", [nowIso(), row.id]);
+    return;
   }
-
-  // Sends to a person according to their preferences. Returns the ids that were recorded.
-  async function notify({ userId, ticketId, subject, body, smsText }) {
-    const user = await db.get(
-      'SELECT email, phone, notify_email AS "notifyEmail", notify_sms AS "notifySms" FROM users WHERE id = ?',
-      [userId],
-    );
-    if (!user) return [];
-    const ids = [];
-    if (user.notifyEmail) {
-      ids.push(await enqueue('email', { userId, ticketId, recipient: user.email, subject, body }));
-    }
-    if (user.notifySms && user.phone) {
-      ids.push(await enqueue('sms', { userId, ticketId, recipient: user.phone, subject: '', body: smsText }));
-    }
-    return ids;
+  try {
+    if (msg.channel === 'email') await sendEmail(config.email, msg);
+    else await sendSms(config.sms, msg);
+    await db.run("UPDATE notifications SET status = 'sent', sent_at = ?, error = NULL WHERE id = ?", [nowIso(), row.id]);
+  } catch (err) {
+    await db.run("UPDATE notifications SET status = 'failed', error = ? WHERE id = ?",
+      [String(err.message).slice(0, 300), row.id]);
+    throw err; // the job is retried; channels that already succeeded are skipped
   }
-
-  return { notify };
 }
 
-module.exports = { createNotifier, configFromEnv };
+// The handler the worker runs for "notify" jobs.
+function notifyHandler(config) {
+  return async (db, job) => {
+    const p = job.payload;
+    const user = await db.get(
+      'SELECT email, phone, notify_email AS "notifyEmail", notify_sms AS "notifySms" FROM users WHERE id = ?',
+      [p.userId],
+    );
+    if (!user) return;
+    const messages = [];
+    if (user.notifyEmail) {
+      messages.push({ channel: 'email', recipient: user.email, subject: p.subject, body: p.body });
+    }
+    if (user.notifySms && user.phone) {
+      messages.push({ channel: 'sms', recipient: user.phone, subject: '', body: p.smsText });
+    }
+    let firstError = null;
+    for (const msg of messages) {
+      try {
+        await deliverChannel(db, config, job.id, p, msg);
+      } catch (err) {
+        firstError = firstError || err;
+      }
+    }
+    if (firstError) throw firstError;
+  };
+}
+
+// Used by the API. Pass a transaction handle as `tx` so the job commits with the change it reports.
+function createNotifier(db) {
+  return {
+    async notify(payload, tx = db) {
+      return enqueue(tx, 'notify', payload);
+    },
+  };
+}
+
+module.exports = { createNotifier, notifyHandler, configFromEnv };
