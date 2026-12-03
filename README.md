@@ -135,6 +135,24 @@ All endpoints are under `/api`. Signed-in requests send `Authorization: Bearer <
 | GET / PATCH | `/me/notifications` | signed in | Read or change `notifyEmail`, `notifySms` and `phone` |
 | GET | `/notifications` | administrator | The 100 most recent notifications |
 
+## City sign-in (OpenID Connect)
+
+Set these variables to let staff and residents sign in with the city's identity provider (Entra ID, Okta, Keycloak, and others) instead of CC3 passwords:
+
+| Variable | Purpose |
+|---|---|
+| `OIDC_ISSUER` | The provider's issuer URL. CC3 reads its `/.well-known/openid-configuration` |
+| `OIDC_CLIENT_ID` | The application (client) id registered with the provider |
+| `OIDC_CLIENT_SECRET` | Client secret, if the application uses one |
+| `OIDC_REDIRECT_URI` | Must match the registration exactly, for example `https://cc3.city.example/api/auth/oidc/callback` |
+| `OIDC_GROUPS_CLAIM` | Token claim that lists groups (default `groups`) |
+| `OIDC_ADMIN_GROUP`, `OIDC_STAFF_GROUP` | Group names that give the administrator or staff role. Everyone else is a resident |
+| `LOCAL_LOGIN` | Set to `false` to turn off CC3 passwords once city sign-in works |
+
+Roles are read from the groups at every sign-in, so removing someone from a group takes effect the next time they sign in. Only verified email addresses are accepted. A city account never takes over an existing CC3 account that has a password.
+
+The sign-in flow uses PKCE and a one-time state value stored in the database, so it works across several app instances. The test suite runs the flow against a test identity provider that issues real signed tokens. It has not been tested against Entra ID, Okta or Keycloak. Check the redirect URI, groups and claims against your provider before go-live.
+
 ## Running in containers
 
 The `docker-compose.yml` file starts the whole stack: nginx, two app instances, a worker, PostgreSQL, and MinIO for photo storage.

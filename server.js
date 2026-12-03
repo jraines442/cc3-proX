@@ -7,6 +7,7 @@ const { createHandler } = require('./src/app');
 const { createNotifier, configFromEnv } = require('./src/notify');
 const { createWorker } = require('./src/worker');
 const { createStorage } = require('./src/storage');
+const { configFromEnv: oidcConfigFromEnv } = require('./src/oidc');
 
 const NEED_DB = 'Set DATABASE_URL to a PostgreSQL connection string, for example postgres://cc3:password@localhost:5432/cc3';
 
@@ -17,6 +18,7 @@ async function start({
   storage: storageOption, // an object from createStorage(); defaults to the STORAGE_BACKEND setting
   uploadDir, // tests: shorthand for a local folder
   notifyConfig = configFromEnv(),
+  auth = { oidc: oidcConfigFromEnv(), localLogin: process.env.LOCAL_LOGIN !== 'false' },
   runWorker = false, // run the background worker in this process (the default for `npm start`)
   reset = false, // tests only: wipe the schema first
 } = {}) {
@@ -34,7 +36,7 @@ async function start({
   const storage = storageOption || (uploadDir ? createStorage({ kind: 'local', dir: uploadDir }) : createStorage());
   const notifier = createNotifier(db);
   const worker = createWorker({ db, config: notifyConfig });
-  const server = http.createServer(createHandler(db, { notifier, storage }));
+  const server = http.createServer(createHandler(db, { notifier, storage, auth }));
   try {
     await new Promise((resolve, reject) => {
       server.once('error', reject);

@@ -6,6 +6,7 @@ const { bearerToken, currentUser, startSession, endSession, publicUser, isStaff,
 const { logEvent, nowIso, makeNumber } = require('./db');
 const { STATUSES, STATUS_LABELS, PRIORITIES, ROLES, ACTIVE_SQL, EMAIL_RE } = require('./constants');
 const { createNotifier } = require('./notify');
+const { createOidc } = require('./oidc');
 const { MAX_PHOTO_BYTES, MAX_PHOTOS_PER_TICKET, detectImage, cleanFilename, decodeBase64 } = require('./uploads');
 
 const ok = (body) => ({ status: 200, body });
@@ -59,6 +60,8 @@ function idParam(raw) {
 
 function createApi(db, options = {}) {
   const storage = options.storage || createStorage();
+  const oidc = options.auth && options.auth.oidc ? createOidc(options.auth.oidc) : null;
+  const localLogin = !(options.auth && options.auth.localLogin === false);
   const notifier = options.notifier || createNotifier(db);
   const table = [];
 
@@ -70,6 +73,30 @@ function createApi(db, options = {}) {
     });
     table.push({ method, re: new RegExp(`^${source}$`), keys, auth, handler, maxBytes: extra.maxBytes });
   };
+
+  // Accounts created by city sign-in have this value instead of a password hash, so password sign-in cannot match them.
+  const OIDC_PASSWORD = '!oidc';
+
+  // Finds or creates the account for a verified city identity. The role comes from the provider's groups.
+  async function upsertOidcUser(person) {
+    return db.tx(async (t) => {
+      let row = await t.get('SELECT id FROM users WHERE oidc_sub = ?', [person.sub]);
+      if (!row) {
+        const byEmail = await t.get('SELECT id, password_hash AS "passwordHash" FROM users WHERE email = ?', [person.email]);
+        // Never link to an account that has a local password: anyone can register an email address.
+        if (byEmail && byEmail.passwordHash !== OIDC_PASSWORD) {
+          throw new HttpError(409, 'An account with this email already exists. Ask an administrator to link it to your city sign-in.');
+        }
+        row = byEmail || await t.get(
+          'INSERT INTO users (email, name, password_hash, role, created_at) VALUES (?, ?, ?, ?, ?) RETURNING id',
+          [person.email, person.name, OIDC_PASSWORD, person.role, nowIso()],
+        );
+      }
+      await t.run('UPDATE users SET oidc_sub = ?, name = ?, role = ? WHERE id = ?',
+        [person.sub, person.name, person.role, row.id]);
+      return row.id;
+    });
+  }
 
   // A resident may only see their own requests; staff may see all of them.
   async function loadVisibleTicket(id, user) {
@@ -130,7 +157,30 @@ function createApi(db, options = {}) {
     return created({ token: await startSession(db, userId), user: await publicUser(db, userId) });
   });
 
+  route('GET', '/api/auth/config', 'none', () => ok({ localLogin, oidc: Boolean(oidc) }));
+
+  // Sign-in with the city's identity provider. The browser is redirected to the provider and back.
+  route('GET', '/api/auth/oidc/login', 'none', async () => {
+    if (!oidc) throw notFound('City sign-in is not configured');
+    return { redirect: await oidc.authorizationUrl(db) };
+  });
+
+  route('GET', '/api/auth/oidc/callback', 'none', async ({ url }) => {
+    if (!oidc) throw notFound('City sign-in is not configured');
+    if (url.searchParams.get('error')) {
+      throw new HttpError(400, 'The city sign-in was cancelled or failed. Please try again.');
+    }
+    const person = await oidc.complete(db, {
+      code: url.searchParams.get('code'),
+      state: url.searchParams.get('state'),
+    });
+    const userId = await upsertOidcUser(person);
+    // The session token is passed in the URL fragment, which browsers do not send back to the server.
+    return { redirect: `/#/sso?token=${await startSession(db, userId)}` };
+  });
+
   route('POST', '/api/auth/login', 'none', async ({ body }) => {
+    if (!localLogin) throw new HttpError(403, 'Password sign-in is turned off. Use the city sign-in instead.');
     const email = normalizeEmail(body.email);
     const password = typeof body.password === 'string' ? body.password : '';
     const row = await db.get('SELECT id, password_hash FROM users WHERE email = ?', [email]);
@@ -516,6 +566,10 @@ function createApi(db, options = {}) {
       }
 
       const result = await entry.handler(ctx);
+      if (result.redirect) {
+        res.writeHead(302, { Location: result.redirect, 'Cache-Control': 'no-store' });
+        return res.end();
+      }
       if (result.raw) {
         res.writeHead(200, {
           'Content-Type': result.mime,

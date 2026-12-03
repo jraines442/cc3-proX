@@ -144,7 +144,15 @@
         ...extras));
   }
 
-  function viewLogin() {
+  async function viewLogin() {
+    const config = await api('GET', '/auth/config').catch(() => ({ localLogin: true, oidc: false }));
+    const cityButton = config.oidc
+      ? h('a', { class: 'button', href: '/api/auth/oidc/login' }, 'Sign in with your city account')
+      : null;
+    if (!config.localLogin) {
+      return authShell('Sign in', h('div', { class: 'stack' },
+        cityButton || h('p', { class: 'error' }, 'No sign-in method is configured.')));
+    }
     const error = h('p', { class: 'error', role: 'alert' });
     const email = h('input', { type: 'email', required: true, autocomplete: 'username' });
     const password = h('input', { type: 'password', required: true, autocomplete: 'current-password' });
@@ -174,7 +182,7 @@
       },
     }, labeled('Email', email), labeled('Password', password), error, submit);
 
-    return authShell('Sign in', form, [
+    return authShell('Sign in', h('div', { class: 'stack' }, cityButton, form), [
       h('p', { class: 'muted' }, 'New to CC3? ', h('a', { href: '#/register' }, 'Create a resident account')),
       demo,
     ]);
@@ -615,6 +623,14 @@
   ];
 
   async function render() {
+    // Arrives here after city sign-in: the session token comes in the URL fragment, which is then removed.
+    const sso = location.hash.match(/^#\/sso\?token=([0-9a-f]{64})$/);
+    if (sso) {
+      state.token = sso[1];
+      state.user = null;
+      localStorage.setItem('cc3.token', sso[1]);
+      history.replaceState(null, '', '#/tickets');
+    }
     const path = location.hash.replace(/^#/, '') || '/';
     try {
       if (state.token && !state.user) {
@@ -628,7 +644,7 @@
       if (!state.user) {
         if (path === '/register') return mount(viewRegister());
         if (path !== '/login') return go('/login');
-        return mount(viewLogin());
+        return mount(await viewLogin());
       }
 
       if (path === '/login' || path === '/register' || path === '/') return go('/tickets');
