@@ -213,3 +213,18 @@ This is a **demo, not a production system**. Before real use, it would need at l
 ## License
 
 MIT
+
+
+## Operations
+
+**Logs.** Every request writes one JSON line to standard output with a `requestId`, method, path, status and duration. Send an `X-Request-Id` header to set your own ID, which the response echoes back. Query strings, passwords and session tokens are never logged. Set `LOG_LEVEL=warn` to quiet the request log.
+
+**Metrics.** `GET /metrics` returns Prometheus text: request counts by method and status, request duration, and job counts by status (the queue depth). Set `METRICS_TOKEN` to require `Authorization: Bearer <token>`. Turn it on in production so the endpoint is not public.
+
+**Sign-in limits.** Password sign-in and registration allow `SIGNIN_RATE_LIMIT` attempts (default 10) per client address every 15 minutes. The counter lives in PostgreSQL, so every instance shares the same limit. Behind a load balancer, set `TRUST_PROXY=true` so the client address comes from `X-Forwarded-For`. Only do that when the proxy sets that header itself.
+
+**Backup.** Run `DATABASE_URL=postgres://... UPLOAD_DIR=/path/to/uploads scripts/backup.sh [folder]`. It writes `database.dump` (PostgreSQL custom format), `uploads.tar.gz` for the local photo folder, and `checksums.sha256`. Photos in S3 are not copied by this script: turn on bucket versioning or cross-region replication, or run `aws s3 sync` on a schedule.
+
+**Restore.** Run `DATABASE_URL=postgres://... UPLOAD_DIR=/path/to/uploads scripts/restore.sh <backup folder>`. It checks the checksums first and refuses a damaged backup. The database restore drops and replaces existing CC3 tables, so restore into a new database unless you mean to replace the current one. The test suite runs a backup, restores it into an empty database, and checks that the tickets and dashboard numbers match (`test/ops.test.js`).
+
+**Schedule.** Take a backup at least daily and keep copies off the server. Restore a copy into a separate database once a month to confirm the backup works.

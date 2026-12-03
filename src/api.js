@@ -7,6 +7,7 @@ const { logEvent, nowIso, makeNumber } = require('./db');
 const { STATUSES, STATUS_LABELS, PRIORITIES, ROLES, ACTIVE_SQL, EMAIL_RE } = require('./constants');
 const { createNotifier } = require('./notify');
 const { createOidc } = require('./oidc');
+const { createRateLimiter } = require('./ratelimit');
 const { MAX_PHOTO_BYTES, MAX_PHOTOS_PER_TICKET, detectImage, cleanFilename, decodeBase64 } = require('./uploads');
 
 const ok = (body) => ({ status: 200, body });
@@ -58,12 +59,22 @@ function idParam(raw) {
   return id;
 }
 
+// The address the request came from. Behind a load balancer, set TRUST_PROXY=true so the first X-Forwarded-For entry is used.
+function clientAddress(req) {
+  if (process.env.TRUST_PROXY === 'true') {
+    const first = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+    if (first) return first;
+  }
+  return req.socket.remoteAddress || 'unknown';
+}
+
 function createApi(db, options = {}) {
   const storage = options.storage || createStorage();
   const oidc = options.auth && options.auth.oidc ? createOidc(options.auth.oidc) : null;
   const localLogin = !(options.auth && options.auth.localLogin === false);
   const notifier = options.notifier || createNotifier(db);
   const table = [];
+  const limiter = createRateLimiter(db);
 
   const route = (method, pattern, auth, handler, extra = {}) => {
     const keys = [];
@@ -71,7 +82,7 @@ function createApi(db, options = {}) {
       keys.push(key);
       return '([^/]+)';
     });
-    table.push({ method, re: new RegExp(`^${source}$`), keys, auth, handler, maxBytes: extra.maxBytes });
+    table.push({ method, pattern, re: new RegExp(`^${source}$`), keys, auth, handler, maxBytes: extra.maxBytes, limit: extra.limit });
   };
 
   // Accounts created by city sign-in have this value instead of a password hash, so password sign-in cannot match them.
@@ -143,6 +154,9 @@ function createApi(db, options = {}) {
   }
 
   // ---------- Auth ----------
+  // Sign-in and registration are the easiest targets for guessing, so they are limited per client address.
+  const SIGNIN_LIMIT = { max: Number(process.env.SIGNIN_RATE_LIMIT) || 10, windowSeconds: 15 * 60 };
+
   route('POST', '/api/auth/register', 'none', async ({ body }) => {
     const name = str(body.name, 'Name', 2, 100);
     const email = normalizeEmail(body.email);
@@ -155,7 +169,7 @@ function createApi(db, options = {}) {
       [email, name, hashPassword(password), 'citizen', nowIso()],
     );
     return created({ token: await startSession(db, userId), user: await publicUser(db, userId) });
-  });
+  }, { limit: SIGNIN_LIMIT });
 
   route('GET', '/api/auth/config', 'none', () => ok({ localLogin, oidc: Boolean(oidc) }));
 
@@ -188,7 +202,7 @@ function createApi(db, options = {}) {
       throw new HttpError(401, 'Email or password is incorrect');
     }
     return ok({ token: await startSession(db, row.id), user: await publicUser(db, row.id) });
-  });
+  }, { limit: SIGNIN_LIMIT });
 
   route('POST', '/api/auth/logout', 'user', async ({ req }) => {
     await endSession(db, bearerToken(req));
@@ -541,6 +555,13 @@ function createApi(db, options = {}) {
       if (!m) continue;
       pathMatched = true;
       if (entry.method !== req.method) continue;
+
+      if (entry.limit) {
+        const key = `${entry.method} ${entry.pattern} ${clientAddress(req)}`;
+        if (!(await limiter.allow(key, entry.limit.max, entry.limit.windowSeconds))) {
+          throw new HttpError(429, 'Too many attempts. Please wait a few minutes and try again.');
+        }
+      }
 
       const params = {};
       entry.keys.forEach((key, i) => {
