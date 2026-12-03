@@ -58,6 +58,16 @@ function createHandler(db, options = {}) {
   return async (req, res) => {
     try {
       const url = new URL(req.url, 'http://localhost');
+      // Liveness: the process is running. Readiness: it can reach the database.
+      if (url.pathname === '/healthz') return sendJson(res, 200, { status: 'ok' });
+      if (url.pathname === '/readyz') {
+        try {
+          await db.get('SELECT 1 AS ok');
+          return sendJson(res, 200, { status: 'ready' });
+        } catch {
+          return sendJson(res, 503, { status: 'unavailable' });
+        }
+      }
       if (url.pathname === '/api' || url.pathname.startsWith('/api/')) {
         return await api(req, res, url);
       }
