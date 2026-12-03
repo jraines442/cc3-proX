@@ -1,0 +1,78 @@
+'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+const { HttpError, sendJson } = require('./http');
+const { createApi } = require('./api');
+
+const PUBLIC_DIR = path.join(__dirname, '..', 'public');
+const TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+};
+
+function sendFile(res, file) {
+  fs.readFile(file, (err, data) => {
+    if (err) {
+      res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+      return res.end('Could not read the file');
+    }
+    res.writeHead(200, {
+      'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream',
+      'Cache-Control': 'no-cache',
+    });
+    res.end(data);
+  });
+}
+
+function serveStatic(pathname, res) {
+  let rel;
+  try {
+    rel = decodeURIComponent(pathname);
+  } catch {
+    res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+    return res.end('Bad request');
+  }
+  if (rel === '/') rel = '/index.html';
+
+  const file = path.join(PUBLIC_DIR, rel);
+  if (!file.startsWith(PUBLIC_DIR + path.sep)) {
+    res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+    return res.end('Forbidden');
+  }
+
+  fs.stat(file, (err, stats) => {
+    if (!err && stats.isFile()) return sendFile(res, file);
+    if (path.extname(file)) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      return res.end('Not found');
+    }
+    // Client-side routes (for example /#/tickets) are served by the single page.
+    return sendFile(res, path.join(PUBLIC_DIR, 'index.html'));
+  });
+}
+
+function createHandler(db, options = {}) {
+  const api = createApi(db, options);
+  return async (req, res) => {
+    try {
+      const url = new URL(req.url, 'http://localhost');
+      if (url.pathname === '/api' || url.pathname.startsWith('/api/')) {
+        return await api(req, res, url);
+      }
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8' });
+        return res.end('Method not allowed');
+      }
+      return serveStatic(url.pathname, res);
+    } catch (err) {
+      if (res.headersSent) return res.end();
+      if (err instanceof HttpError) return sendJson(res, err.status, { error: err.message });
+      console.error(err);
+      return sendJson(res, 500, { error: 'Something went wrong on the server. Please try again.' });
+    }
+  };
+}
+
+module.exports = { createHandler };

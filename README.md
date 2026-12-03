@@ -1,0 +1,162 @@
+# CC3 · City in a Box — Working Demo
+
+A small, working prototype of a municipal service platform. Residents submit service requests and track them, city staff work a queue and reply, and administrators see dashboards and manage user roles.
+
+All data is **fictional sample data**. Do not enter real resident information into this demo.
+
+## What you can do
+
+| Role | Can do |
+|---|---|
+| **Resident** | Register or sign in, submit a service request (with category, location and description), track status, read city replies, and add comments. |
+| **Staff** | See the work queue, search and filter requests, assign requests to themselves, change status and priority, reply to residents, and add internal notes that residents cannot see. Open the dashboard for counts, resolution times and department performance. |
+| **Administrator** | Everything staff can do, plus change any person's role and department. |
+
+When a resident replies to a request marked "Waiting on citizen", it automatically moves back to "In progress". Closing a request records a resolution time and stops new resident comments.
+
+## Run it on Windows
+
+1. **Install Node.js 22.13 or newer** (LTS) from https://nodejs.org. Accept the defaults.
+2. **Unzip** `cc3-demo.zip` to a folder, for example `C:\Projects\cc3-demo`.
+3. **Double-click `start.bat`.** A console window opens and shows the address.
+4. Open **http://localhost:3000** in your browser.
+
+To stop the demo, close the console window or press `Ctrl+C`.
+
+No Docker, database server or `npm install` is needed. The app uses Node's built-in SQLite support and stores its data in `data\cc3.db`.
+
+### Command line alternative
+
+```bat
+cd C:\Projects\cc3-demo
+npm start
+```
+
+### Demo accounts
+
+Click any of the buttons on the sign-in page to fill these in.
+
+| Role | Email | Password |
+|---|---|---|
+| Resident | `citizen@demo.city` | `Citizen123!` |
+| Staff | `staff@demo.city` | `Staff123!` |
+| Administrator | `admin@demo.city` | `Admin123!` |
+
+Other residents with the same password: `riley@demo.city`, `morgan@demo.city`. You can also create your own resident account from the sign-in page.
+
+These passwords are public because this is a demo. Change them, or remove the demo accounts, before using the app for anything else.
+
+## Try this walkthrough (about 5 minutes)
+
+1. Sign in as **Resident**. Open **New request**, choose "Pothole", and submit a request.
+2. Sign out. Sign in as **Staff**. Open **Work queue** and select your request.
+3. Click **Assign to me**, change the status to **In progress**, and post a reply.
+4. Tick **Internal note**, post a note, and see it appear for staff only.
+5. Sign out and sign in as **Resident** again. The reply is visible, the internal note is not.
+6. As **Staff**, open **Dashboard** to see the counts and department performance.
+7. As **Administrator**, open **Users** and change a role. The change saves immediately.
+
+## Run the automated tests
+
+```bat
+npm test
+```
+
+The tests start a separate in-memory database and check the main workflows: sign-in, permissions, request lifecycle, internal-note privacy, filters, dashboard data, admin safeguards, input validation, photo checks (type, size, access) and notification rules. The notification tests use the outbox, so they never contact a mail or SMS service.
+
+## Reset the sample data
+
+Stop the demo, delete the `data` folder, and start it again.
+
+## Project layout
+
+```
+cc3-demo/
+├── start.bat              Windows launcher (double-click)
+├── server.js              Starts the web server
+├── package.json           npm scripts (no external dependencies)
+├── src/
+│   ├── api.js             REST API routes, permissions and validation
+│   ├── app.js             Request routing and static file serving
+│   ├── auth.js            Password hashing, sessions, role checks
+│   ├── db.js              SQLite schema, transactions and sample data loader
+│   ├── notify.js          Email and text notifications (outbox, webhook, Twilio)
+│   ├── uploads.js         Photo type checks, size limits and file names
+│   ├── seed-data.js       Fictional departments, categories, users and tickets
+│   ├── constants.js       Statuses, priorities, roles
+│   └── http.js            JSON helpers and error type
+├── public/
+│   ├── index.html         Single page app shell
+│   ├── app.js             Browser UI (plain JavaScript, no build step)
+│   └── styles.css         Styles
+└── test/
+    └── app.test.js        Automated tests
+```
+
+## API overview
+
+All endpoints are under `/api`. Signed-in requests send `Authorization: Bearer <token>`.
+
+| Method | Path | Who | Purpose |
+|---|---|---|---|
+| POST | `/auth/register` | anyone | Create a resident account |
+| POST | `/auth/login` | anyone | Sign in and receive a token |
+| POST | `/auth/logout` | signed in | End the session |
+| GET | `/me` | signed in | Current user |
+| GET | `/meta` | signed in | Departments, categories, statuses, priorities |
+| GET | `/tickets` | signed in | List requests (residents see their own). Filters: `status` (`active` or a status), `q`, `mine=1` |
+| POST | `/tickets` | signed in | Submit a request |
+| GET | `/tickets/:id` | owner or staff | Request with comments and history |
+| PATCH | `/tickets/:id` | staff | Change `status`, `priority`, or `assignToMe` |
+| POST | `/tickets/:id/comments` | owner or staff | Add a comment (`text`, and `internal` for staff) |
+| GET | `/dashboard` | staff | Counts, resolution time, department and category breakdowns |
+| GET | `/users` | administrator | List people and roles |
+| PATCH | `/users/:id` | administrator | Change `role` and `departmentId` |
+| POST | `/tickets/:id/attachments` | owner or staff | Upload a photo as `{ filename, data }` (base64). Closed requests take no new photos for residents |
+| GET | `/attachments/:id` | owner or staff | Show a photo (sent with the sign-in token) |
+| GET / PATCH | `/me/notifications` | signed in | Read or change `notifyEmail`, `notifySms` and `phone` |
+| GET | `/notifications` | administrator | The 100 most recent notifications |
+
+## Photos and notifications
+
+**Photos.** Residents can attach a photo when they submit a request or later on the request page. Staff can add photos to any request. Accepted formats are JPEG, PNG and WebP, up to 5 MB each and 10 per request. The file type is checked from the file's contents, not its name. Photos are stored in `data\uploads` under random names, and they are only served to people who can see the request.
+
+**Notifications.** Residents are told when a request changes status or staff reply. Staff are told when a resident replies to a request assigned to them. Internal notes never send anything. Messages are short and point people back to CC3, so reply text is not copied into an email or text.
+
+Each person can turn email and text on or off under **Notifications** in the menu. Text messages need a mobile number in international format, for example `+15035551234`.
+
+By default nothing leaves the computer. Each message is recorded in the database, and administrators can see the log on the **Users** page. To send for real, set these environment variables before starting the demo:
+
+| Variable | Purpose |
+|---|---|
+| `CC3_EMAIL_PROVIDER` | `outbox` (default, record only) or `webhook` |
+| `CC3_EMAIL_WEBHOOK_URL` | With `webhook`: the URL that receives a JSON POST with `from`, `to`, `subject` and `text` (for example, a small relay that sends through your mail server) |
+| `CC3_EMAIL_FROM` | Sender shown on emails |
+| `CC3_SMS_PROVIDER` | `outbox` (default) or `twilio` |
+| `CC3_TWILIO_SID`, `CC3_TWILIO_TOKEN`, `CC3_TWILIO_FROM` | Twilio account details, used with `twilio` |
+
+Direct SMTP is not built in, to keep the demo free of dependencies. Using a relay or webhook is the intended route for now.
+
+## Known limits (read before you show this to anyone)
+
+This is a **demo, not a production system**. Before real use, it would need at least:
+
+- **Security review and hardening.** Session tokens are stored in the browser's local storage, there is no rate limiting on sign-in, and there is no HTTPS configuration. Passwords need a stronger policy and account recovery.
+- **Identity integration.** Real deployments would use the city's single sign-on or directory service rather than local accounts.
+- **Accessibility audit.** Keyboard and screen-reader behavior has not been formally tested.
+- **Notifications are recorded, not sent, by default.** Set a provider (see below) before expecting real emails or texts.
+- **Photos are stored on the local disk.** There is no virus scanning, image resizing or cloud storage.
+- **Multi-city support, backups, audit retention and reporting exports.**
+- **Public-facing deployment.** Hosting, monitoring and data retention rules depend on the city's policies.
+
+## Next steps
+
+1. Confirm the workflow matches how your city actually handles requests.
+2. Replace the sample categories and departments with the real ones.
+3. Connect a real email relay and SMS account, then test them with a few staff members.
+4. Connect to the city's identity provider.
+5. Plan a pilot with a single department.
+
+## License
+
+MIT

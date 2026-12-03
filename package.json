@@ -1,0 +1,15 @@
+{
+  "name": "cc3-demo",
+  "version": "0.3.0",
+  "private": true,
+  "description": "CC3 City in a Box: a small demo of resident service requests with photos and notifications",
+  "license": "MIT",
+  "main": "server.js",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning server.js",
+    "test": "node --test --disable-warning=ExperimentalWarning test/app.test.js test/features.test.js"
+  }
+}
