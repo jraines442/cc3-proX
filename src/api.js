@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { HttpError, bad, notFound, sendJson, readJson } = require('./http');
 const { bearerToken, currentUser, startSession, endSession, publicUser, isStaff, hashPassword, verifyPassword } = require('./auth');
-const { tx, logEvent, nowIso, makeNumber } = require('./db');
+const { logEvent, nowIso, makeNumber } = require('./db');
 const { STATUSES, STATUS_LABELS, PRIORITIES, ROLES, ACTIVE_SQL, EMAIL_RE } = require('./constants');
 const { createNotifier } = require('./notify');
 const { MAX_PHOTO_BYTES, MAX_PHOTOS_PER_TICKET, detectImage, cleanFilename, decodeBase64 } = require('./uploads');
@@ -18,11 +18,11 @@ const PHOTO_BODY_LIMIT = Math.ceil((MAX_PHOTO_BYTES * 4) / 3) + 1024;
 
 const TICKET_SELECT = `
   SELECT t.id, t.number, t.title, t.description, t.location, t.status, t.priority,
-         t.created_at AS createdAt, t.updated_at AS updatedAt, t.resolved_at AS resolvedAt,
-         t.submitted_by AS submittedById, su.name AS submittedByName,
-         t.assigned_to AS assignedToId, au.name AS assignedToName,
-         t.category_id AS categoryId, c.name AS categoryName,
-         t.department_id AS departmentId, d.name AS departmentName
+         t.created_at AS "createdAt", t.updated_at AS "updatedAt", t.resolved_at AS "resolvedAt",
+         t.submitted_by AS "submittedById", su.name AS "submittedByName",
+         t.assigned_to AS "assignedToId", au.name AS "assignedToName",
+         t.category_id AS "categoryId", c.name AS "categoryName",
+         t.department_id AS "departmentId", d.name AS "departmentName"
   FROM tickets t
   JOIN users su ON su.id = t.submitted_by
   LEFT JOIN users au ON au.id = t.assigned_to
@@ -73,84 +73,86 @@ function createApi(db, options = {}) {
   };
 
   // A resident may only see their own requests; staff may see all of them.
-  function loadVisibleTicket(id, user) {
-    const ticket = db.prepare(`${TICKET_SELECT} WHERE t.id = ?`).get(id);
+  async function loadVisibleTicket(id, user) {
+    const ticket = await db.get(`${TICKET_SELECT} WHERE t.id = ?`, [id]);
     if (!ticket) throw notFound('Request not found');
     if (!isStaff(user.role) && ticket.submittedById !== user.id) throw notFound('Request not found');
     return ticket;
   }
 
-  function ticketDetail(id, user) {
-    const ticket = loadVisibleTicket(id, user);
+  async function ticketDetail(id, user) {
+    const ticket = await loadVisibleTicket(id, user);
     const staff = isStaff(user.role);
-    const comments = db
-      .prepare(`SELECT c.id, c.body, c.internal, c.created_at AS createdAt,
-                       u.name AS authorName, u.role AS authorRole
-                FROM comments c JOIN users u ON u.id = c.author_id
-                WHERE c.ticket_id = ? ${staff ? '' : 'AND c.internal = 0'}
-                ORDER BY c.created_at, c.id`)
-      .all(id)
-      .map((c) => ({ ...c, internal: c.internal === 1 }));
-    const events = db
-      .prepare(`SELECT e.id, e.message, e.created_at AS createdAt, u.name AS actorName
-                FROM events e LEFT JOIN users u ON u.id = e.actor_id
-                WHERE e.ticket_id = ?
-                ORDER BY e.created_at, e.id`)
-      .all(id);
-    const attachments = db
-      .prepare(`SELECT a.id, a.filename, a.mime, a.size, a.created_at AS createdAt, u.name AS uploadedByName
-                FROM attachments a JOIN users u ON u.id = a.uploaded_by
-                WHERE a.ticket_id = ?
-                ORDER BY a.created_at, a.id`)
-      .all(id);
+    const comments = await db.all(
+      `SELECT c.id, c.body, c.internal, c.created_at AS "createdAt",
+              u.name AS "authorName", u.role AS "authorRole"
+       FROM comments c JOIN users u ON u.id = c.author_id
+       WHERE c.ticket_id = ? ${staff ? '' : 'AND NOT c.internal'}
+       ORDER BY c.created_at, c.id`,
+      [id],
+    );
+    const events = await db.all(
+      `SELECT e.id, e.message, e.created_at AS "createdAt", u.name AS "actorName"
+       FROM events e LEFT JOIN users u ON u.id = e.actor_id
+       WHERE e.ticket_id = ?
+       ORDER BY e.created_at, e.id`,
+      [id],
+    );
+    const attachments = await db.all(
+      `SELECT a.id, a.filename, a.mime, a.size, a.created_at AS "createdAt", u.name AS "uploadedByName"
+       FROM attachments a JOIN users u ON u.id = a.uploaded_by
+       WHERE a.ticket_id = ?
+       ORDER BY a.created_at, a.id`,
+      [id],
+    );
     return { ticket, comments, events, attachments };
   }
 
-  function notificationPrefs(userId) {
-    const row = db
-      .prepare('SELECT phone, notify_email AS notifyEmail, notify_sms AS notifySms FROM users WHERE id = ?')
-      .get(userId);
-    return { phone: row.phone, notifyEmail: row.notifyEmail === 1, notifySms: row.notifySms === 1 };
+  async function notificationPrefs(userId) {
+    const row = await db.get(
+      'SELECT phone, notify_email AS "notifyEmail", notify_sms AS "notifySms" FROM users WHERE id = ?',
+      [userId],
+    );
+    return { phone: row.phone, notifyEmail: row.notifyEmail === true, notifySms: row.notifySms === true };
   }
 
   // ---------- Auth ----------
-  route('POST', '/api/auth/register', 'none', ({ body }) => {
+  route('POST', '/api/auth/register', 'none', async ({ body }) => {
     const name = str(body.name, 'Name', 2, 100);
     const email = normalizeEmail(body.email);
     const password = str(body.password, 'Password', 8, 200);
-    if (db.prepare('SELECT id FROM users WHERE email = ?').get(email)) {
+    if (await db.get('SELECT id FROM users WHERE email = ?', [email])) {
       throw new HttpError(409, 'An account with that email already exists');
     }
-    const userId = Number(
-      db
-        .prepare('INSERT INTO users (email, name, password_hash, role, created_at) VALUES (?, ?, ?, ?, ?)')
-        .run(email, name, hashPassword(password), 'citizen', nowIso()).lastInsertRowid,
+    const { id: userId } = await db.get(
+      'INSERT INTO users (email, name, password_hash, role, created_at) VALUES (?, ?, ?, ?, ?) RETURNING id',
+      [email, name, hashPassword(password), 'citizen', nowIso()],
     );
-    return created({ token: startSession(db, userId), user: publicUser(db, userId) });
+    return created({ token: await startSession(db, userId), user: await publicUser(db, userId) });
   });
 
-  route('POST', '/api/auth/login', 'none', ({ body }) => {
+  route('POST', '/api/auth/login', 'none', async ({ body }) => {
     const email = normalizeEmail(body.email);
     const password = typeof body.password === 'string' ? body.password : '';
-    const row = db.prepare('SELECT id, password_hash FROM users WHERE email = ?').get(email);
+    const row = await db.get('SELECT id, password_hash FROM users WHERE email = ?', [email]);
     if (!row || !verifyPassword(password, row.password_hash)) {
       throw new HttpError(401, 'Email or password is incorrect');
     }
-    return ok({ token: startSession(db, row.id), user: publicUser(db, row.id) });
+    return ok({ token: await startSession(db, row.id), user: await publicUser(db, row.id) });
   });
 
-  route('POST', '/api/auth/logout', 'user', ({ req }) => {
-    endSession(db, bearerToken(req));
+  route('POST', '/api/auth/logout', 'user', async ({ req }) => {
+    await endSession(db, bearerToken(req));
     return ok({ ok: true });
   });
 
   route('GET', '/api/me', 'user', ({ user }) => ok({ user }));
 
   // ---------- Notification preferences ----------
-  route('GET', '/api/me/notifications', 'user', ({ user }) => ok(notificationPrefs(user.id)));
+  route('GET', '/api/me/notifications', 'user', async ({ user }) => ok(await notificationPrefs(user.id)));
 
-  route('PATCH', '/api/me/notifications', 'user', ({ body, user }) => {
-    const current = notificationPrefs(user.id);
+  route('PATCH', '/api/me/notifications', 'user', async ({ body, user }) => {
+    const current = await notificationPrefs(user.id);
     const flag = (value, fallback) => (value === undefined ? fallback : value === true);
 
     let phone = current.phone;
@@ -162,25 +164,25 @@ function createApi(db, options = {}) {
     const notifySms = flag(body.notifySms, current.notifySms);
     if (notifySms && !phone) throw bad('Add a mobile number to get text messages');
 
-    db.prepare('UPDATE users SET phone = ?, notify_email = ?, notify_sms = ? WHERE id = ?')
-      .run(phone, notifyEmail ? 1 : 0, notifySms ? 1 : 0, user.id);
-    return ok(notificationPrefs(user.id));
+    await db.run('UPDATE users SET phone = ?, notify_email = ?, notify_sms = ? WHERE id = ?',
+      [phone, notifyEmail, notifySms, user.id]);
+    return ok(await notificationPrefs(user.id));
   });
 
   // ---------- Reference data ----------
-  route('GET', '/api/meta', 'user', () => ok({
-    departments: db.prepare('SELECT id, name FROM departments ORDER BY name').all(),
-    categories: db
-      .prepare(`SELECT c.id, c.name, d.name AS departmentName
-                FROM categories c JOIN departments d ON d.id = c.department_id
-                ORDER BY c.name`)
-      .all(),
+  route('GET', '/api/meta', 'user', async () => ok({
+    departments: await db.all('SELECT id, name FROM departments ORDER BY name'),
+    categories: await db.all(
+      `SELECT c.id, c.name, d.name AS "departmentName"
+       FROM categories c JOIN departments d ON d.id = c.department_id
+       ORDER BY c.name`,
+    ),
     statuses: STATUSES.map((value) => ({ value, label: STATUS_LABELS[value] })),
     priorities: PRIORITIES.map((value) => ({ value, label: cap(value) })),
   }));
 
   // ---------- Tickets ----------
-  route('GET', '/api/tickets', 'user', ({ url, user }) => {
+  route('GET', '/api/tickets', 'user', async ({ url, user }) => {
     const where = [];
     const args = [];
     if (!isStaff(user.role)) {
@@ -199,46 +201,45 @@ function createApi(db, options = {}) {
     }
     const q = (url.searchParams.get('q') || '').trim().slice(0, 100);
     if (q) {
-      where.push('(t.title LIKE ? OR t.number LIKE ?)');
+      where.push('(t.title ILIKE ? OR t.number ILIKE ?)');
       args.push(`%${q}%`, `%${q}%`);
     }
     const sql = `${TICKET_SELECT}${where.length ? ` WHERE ${where.join(' AND ')}` : ''}
                  ORDER BY t.updated_at DESC LIMIT 200`;
-    return ok({ tickets: db.prepare(sql).all(...args) });
+    return ok({ tickets: await db.all(sql, args) });
   });
 
-  route('POST', '/api/tickets', 'user', ({ body, user }) => {
+  route('POST', '/api/tickets', 'user', async ({ body, user }) => {
     const title = str(body.title, 'Title', 5, 140);
     const description = str(body.description, 'Description', 10, 4000);
     const location = typeof body.location === 'string' && body.location.trim()
       ? str(body.location, 'Location', 1, 200)
       : null;
-    const category = db.prepare('SELECT id, department_id AS deptId FROM categories WHERE id = ?')
-      .get(Number(body.categoryId));
+    const category = await db.get('SELECT id, department_id AS "deptId" FROM categories WHERE id = ?',
+      [Number(body.categoryId)]);
     if (!category) throw bad('Choose a valid category');
 
     const ts = nowIso();
-    const id = tx(db, () => {
-      const newId = Number(
-        db
-          .prepare(`INSERT INTO tickets (title, description, location, category_id, department_id, status, priority,
-                                         submitted_by, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, 'new', 'medium', ?, ?, ?)`)
-          .run(title, description, location, category.id, category.deptId, user.id, ts, ts).lastInsertRowid,
+    const id = await db.tx(async (t) => {
+      const { id: newId } = await t.get(
+        `INSERT INTO tickets (title, description, location, category_id, department_id, status, priority,
+                              submitted_by, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 'new', 'medium', ?, ?, ?) RETURNING id`,
+        [title, description, location, category.id, category.deptId, user.id, ts, ts],
       );
-      db.prepare('UPDATE tickets SET number = ? WHERE id = ?').run(makeNumber(ts, newId), newId);
-      logEvent(db, newId, user.id, 'Request submitted', ts);
+      await t.run('UPDATE tickets SET number = ? WHERE id = ?', [makeNumber(ts, newId), newId]);
+      await logEvent(t, newId, user.id, 'Request submitted', ts);
       return newId;
     });
-    return created(ticketDetail(id, user));
+    return created(await ticketDetail(id, user));
   });
 
-  route('GET', '/api/tickets/:id', 'user', ({ params, user }) => ok(ticketDetail(idParam(params.id), user)));
+  route('GET', '/api/tickets/:id', 'user', async ({ params, user }) => ok(await ticketDetail(idParam(params.id), user)));
 
   // Staff-only: change status, priority, or assignment.
-  route('PATCH', '/api/tickets/:id', 'staff', ({ params, body, user }) => {
+  route('PATCH', '/api/tickets/:id', 'staff', async ({ params, body, user }) => {
     const id = idParam(params.id);
-    const ticket = db.prepare('SELECT * FROM tickets WHERE id = ?').get(id);
+    const ticket = await db.get('SELECT * FROM tickets WHERE id = ?', [id]);
     if (!ticket) throw notFound('Request not found');
 
     const ts = nowIso();
@@ -272,18 +273,18 @@ function createApi(db, options = {}) {
       }
     }
 
-    if (sets.length === 0) return ok(ticketDetail(id, user));
+    if (sets.length === 0) return ok(await ticketDetail(id, user));
 
-    tx(db, () => {
+    await db.tx(async (t) => {
       sets.push('updated_at = ?');
       args.push(ts);
-      db.prepare(`UPDATE tickets SET ${sets.join(', ')} WHERE id = ?`).run(...args, id);
-      for (const message of events) logEvent(db, id, user.id, message, ts);
+      await t.run(`UPDATE tickets SET ${sets.join(', ')} WHERE id = ?`, [...args, id]);
+      for (const message of events) await logEvent(t, id, user.id, message, ts);
     });
 
     if (newStatus && ticket.submitted_by !== user.id) {
       const label = STATUS_LABELS[newStatus];
-      notifier.notify({
+      await notifier.notify({
         userId: ticket.submitted_by,
         ticketId: id,
         subject: `Update on ${ticket.number}: ${label}`,
@@ -291,12 +292,12 @@ function createApi(db, options = {}) {
         smsText: `CC3: request ${ticket.number} is now ${label}. Sign in to CC3 for details.`,
       });
     }
-    return ok(ticketDetail(id, user));
+    return ok(await ticketDetail(id, user));
   });
 
-  route('POST', '/api/tickets/:id/comments', 'user', ({ params, body, user }) => {
+  route('POST', '/api/tickets/:id/comments', 'user', async ({ params, body, user }) => {
     const id = idParam(params.id);
-    const ticket = loadVisibleTicket(id, user);
+    const ticket = await loadVisibleTicket(id, user);
     const text = str(body.text, 'Comment', 1, 2000);
     const staff = isStaff(user.role);
     const internal = staff && body.internal === true;
@@ -306,21 +307,21 @@ function createApi(db, options = {}) {
     }
 
     const ts = nowIso();
-    tx(db, () => {
-      db.prepare('INSERT INTO comments (ticket_id, author_id, body, internal, created_at) VALUES (?, ?, ?, ?, ?)')
-        .run(id, user.id, text, internal ? 1 : 0, ts);
+    await db.tx(async (t) => {
+      await t.run('INSERT INTO comments (ticket_id, author_id, body, internal, created_at) VALUES (?, ?, ?, ?, ?)',
+        [id, user.id, text, internal, ts]);
       if (!staff && ticket.status === 'waiting_citizen') {
-        db.prepare("UPDATE tickets SET status = 'in_progress', updated_at = ? WHERE id = ?").run(ts, id);
-        logEvent(db, id, user.id, 'Status changed from Waiting on citizen to In progress', ts);
+        await t.run("UPDATE tickets SET status = 'in_progress', updated_at = ? WHERE id = ?", [ts, id]);
+        await logEvent(t, id, user.id, 'Status changed from Waiting on citizen to In progress', ts);
       } else {
-        db.prepare('UPDATE tickets SET updated_at = ? WHERE id = ?').run(ts, id);
+        await t.run('UPDATE tickets SET updated_at = ? WHERE id = ?', [ts, id]);
       }
     });
 
     // Internal notes never trigger a message. Public replies notify the other side.
     if (!internal) {
       if (staff && ticket.submittedById !== user.id) {
-        notifier.notify({
+        await notifier.notify({
           userId: ticket.submittedById,
           ticketId: id,
           subject: `New reply on ${ticket.number}`,
@@ -329,7 +330,7 @@ function createApi(db, options = {}) {
         });
       }
       if (!staff && ticket.assignedToId && ticket.assignedToId !== user.id) {
-        notifier.notify({
+        await notifier.notify({
           userId: ticket.assignedToId,
           ticketId: id,
           subject: `Resident replied on ${ticket.number}`,
@@ -338,19 +339,19 @@ function createApi(db, options = {}) {
         });
       }
     }
-    return created(ticketDetail(id, user));
+    return created(await ticketDetail(id, user));
   });
 
   // ---------- Photos ----------
   // Body: { filename, data } where data is base64 (a data: URL prefix is also accepted).
   route('POST', '/api/tickets/:id/attachments', 'user', async ({ params, body, user }) => {
     const id = idParam(params.id);
-    const ticket = loadVisibleTicket(id, user);
+    const ticket = await loadVisibleTicket(id, user);
     if (!isStaff(user.role) && (ticket.status === 'closed' || ticket.status === 'rejected')) {
       throw new HttpError(409, 'This request is closed. Submit a new request if the problem comes back.');
     }
-    const count = db.prepare('SELECT COUNT(*) AS n FROM attachments WHERE ticket_id = ?').get(id).n;
-    if (count >= MAX_PHOTOS_PER_TICKET) {
+    const { n } = await db.get('SELECT COUNT(*)::int AS n FROM attachments WHERE ticket_id = ?', [id]);
+    if (n >= MAX_PHOTOS_PER_TICKET) {
       throw bad(`A request can have up to ${MAX_PHOTOS_PER_TICKET} photos`);
     }
 
@@ -367,28 +368,31 @@ function createApi(db, options = {}) {
 
     const ts = nowIso();
     try {
-      tx(db, () => {
-        db.prepare(`INSERT INTO attachments (ticket_id, uploaded_by, filename, mime, size, storage_name, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)`)
-          .run(id, user.id, filename, kind.mime, buffer.length, storageName, ts);
-        logEvent(db, id, user.id, `Photo added: ${filename}`, ts);
-        db.prepare('UPDATE tickets SET updated_at = ? WHERE id = ?').run(ts, id);
+      await db.tx(async (t) => {
+        await t.run(
+          `INSERT INTO attachments (ticket_id, uploaded_by, filename, mime, size, storage_name, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          [id, user.id, filename, kind.mime, buffer.length, storageName, ts],
+        );
+        await logEvent(t, id, user.id, `Photo added: ${filename}`, ts);
+        await t.run('UPDATE tickets SET updated_at = ? WHERE id = ?', [ts, id]);
       });
     } catch (err) {
       await fs.promises.unlink(path.join(uploadDir, storageName)).catch(() => {});
       throw err;
     }
-    return created(ticketDetail(id, user));
+    return created(await ticketDetail(id, user));
   }, { maxBytes: PHOTO_BODY_LIMIT });
 
   // Photos are served only to people who can see the request they belong to.
   route('GET', '/api/attachments/:id', 'user', async ({ params, user }) => {
     const id = idParam(params.id);
-    const row = db
-      .prepare('SELECT ticket_id AS ticketId, filename, mime, storage_name AS storageName FROM attachments WHERE id = ?')
-      .get(id);
+    const row = await db.get(
+      'SELECT ticket_id AS "ticketId", filename, mime, storage_name AS "storageName" FROM attachments WHERE id = ?',
+      [id],
+    );
     if (!row) throw notFound('Photo not found');
-    loadVisibleTicket(row.ticketId, user);
+    await loadVisibleTicket(row.ticketId, user);
     let data;
     try {
       data = await fs.promises.readFile(path.join(uploadDir, row.storageName));
@@ -399,32 +403,33 @@ function createApi(db, options = {}) {
   });
 
   // ---------- Staff dashboard ----------
-  route('GET', '/api/dashboard', 'staff', () => {
+  route('GET', '/api/dashboard', 'staff', async () => {
     const counts = Object.fromEntries(STATUSES.map((s) => [s, 0]));
-    for (const row of db.prepare('SELECT status, COUNT(*) AS n FROM tickets GROUP BY status').all()) {
+    for (const row of await db.all('SELECT status, COUNT(*)::int AS n FROM tickets GROUP BY status')) {
       counts[row.status] = row.n;
     }
     const total = Object.values(counts).reduce((a, b) => a + b, 0);
     const open = STATUSES.filter((s) => s !== 'closed' && s !== 'rejected').reduce((a, s) => a + counts[s], 0);
-    const avg = db
-      .prepare('SELECT AVG(julianday(resolved_at) - julianday(created_at)) AS days FROM tickets WHERE resolved_at IS NOT NULL')
-      .get().days;
-    const aging = db
-      .prepare(`SELECT COUNT(*) AS n FROM tickets
-                WHERE status NOT IN ('closed','rejected')
-                  AND julianday('now') - julianday(created_at) > 7`)
-      .get().n;
-    const byDepartment = db
-      .prepare(`SELECT d.name, COUNT(t.id) AS total,
-                       COALESCE(SUM(CASE WHEN t.status IN ('closed','rejected') THEN 1 ELSE 0 END), 0) AS resolved
-                FROM departments d LEFT JOIN tickets t ON t.department_id = d.id
-                GROUP BY d.id ORDER BY d.name`)
-      .all();
-    const byCategory = db
-      .prepare(`SELECT c.name, COUNT(t.id) AS total
-                FROM categories c LEFT JOIN tickets t ON t.category_id = c.id
-                GROUP BY c.id ORDER BY total DESC, c.name`)
-      .all();
+    const avg = (await db.get(
+      `SELECT AVG(EXTRACT(EPOCH FROM (resolved_at - created_at)) / 86400.0)::float8 AS days
+       FROM tickets WHERE resolved_at IS NOT NULL`,
+    )).days;
+    const { n: aging } = await db.get(
+      `SELECT COUNT(*)::int AS n FROM tickets
+       WHERE status NOT IN ('closed', 'rejected')
+         AND created_at < now() - interval '7 days'`,
+    );
+    const byDepartment = await db.all(
+      `SELECT d.name, COUNT(t.id)::int AS total,
+              COALESCE(SUM(CASE WHEN t.status IN ('closed', 'rejected') THEN 1 ELSE 0 END), 0)::int AS resolved
+       FROM departments d LEFT JOIN tickets t ON t.department_id = d.id
+       GROUP BY d.id ORDER BY d.name`,
+    );
+    const byCategory = await db.all(
+      `SELECT c.name, COUNT(t.id)::int AS total
+       FROM categories c LEFT JOIN tickets t ON t.category_id = c.id
+       GROUP BY c.id ORDER BY total DESC, c.name`,
+    );
     return ok({
       total,
       open,
@@ -437,26 +442,26 @@ function createApi(db, options = {}) {
   });
 
   // ---------- Administration ----------
-  route('GET', '/api/users', 'admin', () => ok({
-    users: db
-      .prepare(`SELECT u.id, u.name, u.email, u.role, u.department_id AS departmentId, d.name AS departmentName
-                FROM users u LEFT JOIN departments d ON d.id = u.department_id
-                ORDER BY u.role, u.name`)
-      .all(),
+  route('GET', '/api/users', 'admin', async () => ok({
+    users: await db.all(
+      `SELECT u.id, u.name, u.email, u.role, u.department_id AS "departmentId", d.name AS "departmentName"
+       FROM users u LEFT JOIN departments d ON d.id = u.department_id
+       ORDER BY u.role, u.name`,
+    ),
   }));
 
   // The notification log. In the default "outbox" mode this is where messages are visible.
-  route('GET', '/api/notifications', 'admin', () => ok({
-    notifications: db
-      .prepare(`SELECT n.id, n.channel, n.recipient, n.subject, n.status, n.error,
-                       n.created_at AS createdAt, n.ticket_id AS ticketId
-                FROM notifications n ORDER BY n.id DESC LIMIT 100`)
-      .all(),
+  route('GET', '/api/notifications', 'admin', async () => ok({
+    notifications: await db.all(
+      `SELECT n.id, n.channel, n.recipient, n.subject, n.status, n.error,
+              n.created_at AS "createdAt", n.ticket_id AS "ticketId"
+       FROM notifications n ORDER BY n.id DESC LIMIT 100`,
+    ),
   }));
 
-  route('PATCH', '/api/users/:id', 'admin', ({ params, body, user }) => {
+  route('PATCH', '/api/users/:id', 'admin', async ({ params, body, user }) => {
     const id = idParam(params.id);
-    const target = db.prepare('SELECT id, role, department_id AS departmentId FROM users WHERE id = ?').get(id);
+    const target = await db.get('SELECT id, role, department_id AS "departmentId" FROM users WHERE id = ?', [id]);
     if (!target) throw notFound('User not found');
 
     const role = body.role === undefined ? target.role : body.role;
@@ -470,14 +475,14 @@ function createApi(db, options = {}) {
       if (body.departmentId === null || body.departmentId === '') {
         departmentId = null;
       } else {
-        const dept = db.prepare('SELECT id FROM departments WHERE id = ?').get(Number(body.departmentId));
+        const dept = await db.get('SELECT id FROM departments WHERE id = ?', [Number(body.departmentId)]);
         if (!dept) throw bad('Choose a valid department');
         departmentId = dept.id;
       }
     }
 
-    db.prepare('UPDATE users SET role = ?, department_id = ? WHERE id = ?').run(role, departmentId, id);
-    return ok({ user: publicUser(db, id) });
+    await db.run('UPDATE users SET role = ?, department_id = ? WHERE id = ?', [role, departmentId, id]);
+    return ok({ user: await publicUser(db, id) });
   });
 
   // ---------- Dispatcher ----------
@@ -502,7 +507,7 @@ function createApi(db, options = {}) {
 
       const ctx = { req, url, params, body, user: null };
       if (entry.auth !== 'none') {
-        ctx.user = currentUser(db, req);
+        ctx.user = await currentUser(db, req);
         if (!ctx.user) throw new HttpError(401, 'Please sign in to continue');
         if (entry.auth === 'staff' && !isStaff(ctx.user.role)) {
           throw new HttpError(403, 'This page is only available to city staff');

@@ -8,8 +8,9 @@ const { start } = require('../server');
 
 // A valid 1x1 PNG.
 const PNG_B64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+const TEST_DB = process.env.TEST_DATABASE_URL || 'postgres://cc3:cc3pass@127.0.0.1:5432/cc3_test';
 
-let server;
+let stopServer;
 let db;
 let base;
 let uploadDir;
@@ -46,16 +47,18 @@ async function findTicket(title) {
   return ticket;
 }
 
-const userId = (email) => db.prepare('SELECT id FROM users WHERE email = ?').get(email).id;
-const notesFor = (id) => db
-  .prepare('SELECT channel, recipient, subject, body, status FROM notifications WHERE user_id = ? ORDER BY id')
-  .all(id);
+const userIdOf = async (email) => (await db.get('SELECT id FROM users WHERE email = ?', [email])).id;
+const notesFor = (id) => db.all(
+  'SELECT channel, recipient, subject, body, status FROM notifications WHERE user_id = ? ORDER BY id',
+  [id],
+);
 
 before(async () => {
   uploadDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc3-test-photos-'));
   const started = await start({
     port: 0,
-    dbFile: ':memory:',
+    databaseUrl: TEST_DB,
+    reset: true,
     uploadDir,
     // Outbox only: the tests never contact an email or SMS provider.
     notifyConfig: {
@@ -63,30 +66,29 @@ before(async () => {
       sms: { provider: 'outbox', twilioSid: '', twilioToken: '', from: '' },
     },
   });
-  server = started.server;
+  stopServer = started.stop;
   db = started.db;
   base = `http://127.0.0.1:${started.port}`;
   staffToken = await login('staff@demo.city', 'Staff123!');
   caseyToken = await login('citizen@demo.city', 'Citizen123!');
   morganToken = await login('morgan@demo.city', 'Citizen123!');
   rileyToken = await login('riley@demo.city', 'Citizen123!');
-  caseyId = userId('citizen@demo.city');
-  staffId = userId('staff@demo.city');
+  caseyId = await userIdOf('citizen@demo.city');
+  staffId = await userIdOf('staff@demo.city');
 });
 
-after(() => {
-  server.closeAllConnections();
-  server.close();
+after(async () => {
+  await stopServer();
   fs.rmSync(uploadDir, { recursive: true, force: true });
 });
 
 test('status changes notify the resident, and internal notes do not', async () => {
   const ticket = await findTicket('Couch dumped behind the plaza');
-  const before = notesFor(caseyId).length;
+  const before = (await notesFor(caseyId)).length;
 
   const patch = await call('PATCH', `/api/tickets/${ticket.id}`, { token: staffToken, body: { status: 'open' } });
   assert.equal(patch.status, 200);
-  const afterStatus = notesFor(caseyId);
+  const afterStatus = await notesFor(caseyId);
   assert.equal(afterStatus.length, before + 1, 'status change should notify the resident');
   const last = afterStatus[afterStatus.length - 1];
   assert.equal(last.channel, 'email');
@@ -98,7 +100,7 @@ test('status changes notify the resident, and internal notes do not', async () =
     body: { text: 'Internal: check the camera first.', internal: true },
   });
   assert.equal(internal.status, 201);
-  assert.equal(notesFor(caseyId).length, before + 1, 'internal notes must not notify anyone');
+  assert.equal((await notesFor(caseyId)).length, before + 1, 'internal notes must not notify anyone');
 });
 
 test('a public staff reply notifies the resident without copying the reply text', async () => {
@@ -108,7 +110,7 @@ test('a public staff reply notifies the resident without copying the reply text'
     body: { text: 'Crew visit is booked for Thursday morning.' },
   });
   assert.equal(reply.status, 201);
-  const latest = notesFor(caseyId).pop();
+  const latest = (await notesFor(caseyId)).pop();
   assert.match(latest.subject, /^New reply on SR-/);
   assert.ok(!latest.body.includes('Thursday'), 'the message must point to CC3, not repeat the reply');
 });
@@ -132,7 +134,7 @@ test('text messages are opt-in and need a mobile number in international format'
 
   const ticket = await findTicket('Couch dumped behind the plaza');
   await call('POST', `/api/tickets/${ticket.id}/comments`, { token: staffToken, body: { text: 'Any update on the couch?' } });
-  const sms = notesFor(caseyId).filter((n) => n.channel === 'sms');
+  const sms = (await notesFor(caseyId)).filter((n) => n.channel === 'sms');
   assert.equal(sms.length, 1);
   assert.equal(sms[0].recipient, '+15035551234');
   assert.match(sms[0].body, /^CC3: /);
@@ -142,26 +144,28 @@ test('text messages are opt-in and need a mobile number in international format'
 test('turning email off stops emails but keeps texts', async () => {
   const off = await call('PATCH', '/api/me/notifications', { token: caseyToken, body: { notifyEmail: false } });
   assert.equal(off.body.notifyEmail, false);
-  const emailsBefore = notesFor(caseyId).filter((n) => n.channel === 'email').length;
-  const smsBefore = notesFor(caseyId).filter((n) => n.channel === 'sms').length;
+  const emailsBefore = (await notesFor(caseyId)).filter((n) => n.channel === 'email').length;
+  const smsBefore = (await notesFor(caseyId)).filter((n) => n.channel === 'sms').length;
 
   const ticket = await findTicket('Couch dumped behind the plaza');
   await call('POST', `/api/tickets/${ticket.id}/comments`, { token: staffToken, body: { text: 'Second update.' } });
 
-  assert.equal(notesFor(caseyId).filter((n) => n.channel === 'email').length, emailsBefore);
-  assert.equal(notesFor(caseyId).filter((n) => n.channel === 'sms').length, smsBefore + 1);
+  const after = await notesFor(caseyId);
+  assert.equal(after.filter((n) => n.channel === 'email').length, emailsBefore);
+  assert.equal(after.filter((n) => n.channel === 'sms').length, smsBefore + 1);
 });
 
 test('a resident reply notifies the staff member assigned to the request', async () => {
   const ticket = await findTicket('Swing set bolt is loose');
-  const before = notesFor(staffId).length;
+  const before = (await notesFor(staffId)).length;
   const reply = await call('POST', `/api/tickets/${ticket.id}/comments`, {
     token: rileyToken,
     body: { text: 'Yes, the bolt is still loose.' },
   });
   assert.equal(reply.status, 201);
-  const latest = notesFor(staffId).pop();
-  assert.equal(notesFor(staffId).length, before + 1);
+  const all = await notesFor(staffId);
+  const latest = all[all.length - 1];
+  assert.equal(all.length, before + 1);
   assert.match(latest.subject, /^Resident replied on SR-/);
   assert.ok(!latest.body.includes('bolt is still loose'));
 });

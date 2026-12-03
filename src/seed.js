@@ -1,0 +1,72 @@
+'use strict';
+const { hashPassword } = require('./auth');
+const { STATUS_LABELS } = require('./constants');
+const { makeNumber, logEvent } = require('./db');
+const { DEPARTMENTS, CATEGORIES, USERS, SAMPLE_TICKETS } = require('./seed-data');
+
+const DAY = 24 * 60 * 60 * 1000;
+
+// Loads the fictional demo data, but only into an empty database.
+async function seedIfEmpty(db) {
+  const { n } = await db.get('SELECT COUNT(*)::int AS n FROM departments');
+  if (n > 0) return false;
+  const now = Date.now();
+
+  await db.tx(async (t) => {
+    const deptIds = {};
+    for (const name of DEPARTMENTS) {
+      deptIds[name] = (await t.get('INSERT INTO departments (name) VALUES (?) RETURNING id', [name])).id;
+    }
+
+    const catIds = {};
+    for (const [name, dept] of CATEGORIES) {
+      catIds[name] = (await t.get('INSERT INTO categories (name, department_id) VALUES (?, ?) RETURNING id',
+        [name, deptIds[dept]])).id;
+    }
+
+    const userIds = {};
+    for (const u of USERS) {
+      userIds[u.key] = (await t.get(
+        'INSERT INTO users (email, name, password_hash, role, department_id, created_at) VALUES (?, ?, ?, ?, ?, ?) RETURNING id',
+        [u.email, u.name, hashPassword(u.password), u.role, u.department ? deptIds[u.department] : null, new Date(now).toISOString()],
+      )).id;
+    }
+
+    for (const [i, [title, catName, status, priority, daysAgo, submitterKey, assigneeKey, location]] of SAMPLE_TICKETS.entries()) {
+      const createdMs = now - daysAgo * DAY - i * 3600000;
+      const createdAt = new Date(createdMs).toISOString();
+      const closing = status === 'closed' || status === 'rejected';
+      const updatedAt = status === 'new' ? createdAt : new Date(Math.min(now, createdMs + 2 * DAY)).toISOString();
+      const resolvedAt = closing ? new Date(Math.min(now, createdMs + 3 * DAY)).toISOString() : null;
+      const categoryId = catIds[catName];
+      const { d: deptId } = await t.get('SELECT department_id AS d FROM categories WHERE id = ?', [categoryId]);
+      const submittedBy = userIds[submitterKey];
+      const assignedTo = assigneeKey ? userIds[assigneeKey] : null;
+
+      const { id } = await t.get(
+        `INSERT INTO tickets (title, description, location, category_id, department_id, status, priority,
+                              submitted_by, assigned_to, created_at, updated_at, resolved_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+        [title, `${title}. Reported by a resident; please inspect and advise on next steps.`, location, categoryId,
+          deptId, status, priority, submittedBy, assignedTo, createdAt, updatedAt, resolvedAt],
+      );
+      await t.run('UPDATE tickets SET number = ? WHERE id = ?', [makeNumber(createdAt, id), id]);
+
+      await logEvent(t, id, submittedBy, 'Request submitted', createdAt);
+      if (status !== 'new') {
+        await logEvent(t, id, assignedTo ?? userIds.staff, `Status changed from New to ${STATUS_LABELS[status]}`,
+          new Date(createdMs + DAY).toISOString());
+      }
+      if (status === 'in_progress' || status === 'waiting_citizen') {
+        const text = status === 'waiting_citizen'
+          ? 'Could you confirm the exact location and send a photo if you can?'
+          : 'A crew has been assigned. We will post an update once work is scheduled.';
+        await t.run('INSERT INTO comments (ticket_id, author_id, body, internal, created_at) VALUES (?, ?, ?, FALSE, ?)',
+          [id, userIds.staff, text, new Date(createdMs + DAY).toISOString()]);
+      }
+    }
+  });
+  return true;
+}
+
+module.exports = { seedIfEmpty };
